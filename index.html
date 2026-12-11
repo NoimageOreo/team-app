@@ -390,14 +390,52 @@ function setManualLevel(l) {
 
 function showErr(msg) { const e = document.getElementById("h-err"); e.textContent = msg; e.style.display = msg ? "block" : "none"; }
 
+function findSameNameParticipants(room, name) {
+  const matches = Object.values(room?.participants || {}).filter(p => p && p.name === name);
+  if (matches.length === 0) return { primary: null, duplicates: [] };
+  const rank = s => s === "approved" ? 0 : s === "waiting" ? 1 : 2;
+  matches.sort((a, b) => rank(a.status) - rank(b.status) || (b.joinedAt || 0) - (a.joinedAt || 0));
+  return { primary: matches[0], duplicates: matches.slice(1) };
+}
+
+async function cleanupDuplicateParticipants(code, room, duplicates) {
+  for (const dup of duplicates) {
+    await dbSet(`rooms/${code}/participants/${dup.id}`, null);
+    for (const [teamKey, team] of Object.entries(room?.teams || {})) {
+      if (team?.members && team.members[dup.id]) {
+        await dbSet(`rooms/${code}/teams/${teamKey}/members/${dup.id}`, null);
+      }
+    }
+  }
+}
+
+async function syncMemberInTeams(code, room, memberId, updatedFields) {
+  for (const [teamKey, team] of Object.entries(room?.teams || {})) {
+    if (team?.members && team.members[memberId]) {
+      await dbSet(`rooms/${code}/teams/${teamKey}/members/${memberId}`, {
+        ...team.members[memberId],
+        ...updatedFields
+      });
+    }
+  }
+}
+
 async function addManualPlayer() {
   const name = document.getElementById("manual-name").value.trim();
   if (!name) { alert("名前を入力してください"); return; }
-  const id = "manual_" + genId();
+  const room = await dbGet(`rooms/${roomCode}`);
+  const { primary, duplicates } = findSameNameParticipants(room, name);
+  const id = primary ? primary.id : ("manual_" + genId());
+  if (duplicates.length > 0) {
+    await cleanupDuplicateParticipants(roomCode, room, duplicates);
+  }
   await dbSet(`rooms/${roomCode}/participants/${id}`, {
     id, name, gender: manualGender, level: manualLevel,
     status: "approved", manual: true, joinedAt: Date.now()
   });
+  if (primary) {
+    await syncMemberInTeams(roomCode, room, id, { name, gender: manualGender, level: manualLevel });
+  }
   document.getElementById("manual-name").value = "";
 }
 
@@ -431,18 +469,49 @@ async function homeAction() {
     if (code.length !== 4) return showErr("ルームコードは4文字です");
     const room = await dbGet(`rooms/${code}`);
     if (!room) return showErr("ルームが見つかりません");
-    await dbSet(`rooms/${code}/participants/${myId}`, {
-      id: myId, name, status: "waiting",
-      gender: myGender, level: myLevel, joinedAt: Date.now()
-    });
-    roomCode = code;
-    localStorage.setItem("roomCode", code);
-    localStorage.setItem("isAdmin", "false");
-    isAdminSession = false;
-    document.getElementById("w-code").textContent = code;
-    document.getElementById("w-name").textContent = name;
-    show("s-waiting");
-    startWaitingPoll();
+    const { primary, duplicates } = findSameNameParticipants(room, name);
+    if (primary) {
+      const targetId = primary.id;
+      myId = targetId;
+      localStorage.setItem("myId", myId);
+      if (duplicates.length > 0) {
+        await cleanupDuplicateParticipants(code, room, duplicates);
+      }
+      const nextStatus = primary.status === "approved" ? "approved" : "waiting";
+      await dbSet(`rooms/${code}/participants/${targetId}`, {
+        id: targetId, name, status: nextStatus,
+        gender: myGender, level: myLevel, joinedAt: Date.now()
+      });
+      await syncMemberInTeams(code, room, targetId, { name, gender: myGender, level: myLevel });
+      roomCode = code;
+      localStorage.setItem("roomCode", code);
+      localStorage.setItem("isAdmin", "false");
+      isAdminSession = false;
+      if (nextStatus === "approved") {
+        const latestRoom = await dbGet(`rooms/${code}`);
+        renderParticipant(latestRoom || room);
+        show("s-participant");
+        startParticipantPoll();
+      } else {
+        document.getElementById("w-code").textContent = code;
+        document.getElementById("w-name").textContent = name;
+        show("s-waiting");
+        startWaitingPoll();
+      }
+    } else {
+      await dbSet(`rooms/${code}/participants/${myId}`, {
+        id: myId, name, status: "waiting",
+        gender: myGender, level: myLevel, joinedAt: Date.now()
+      });
+      roomCode = code;
+      localStorage.setItem("roomCode", code);
+      localStorage.setItem("isAdmin", "false");
+      isAdminSession = false;
+      document.getElementById("w-code").textContent = code;
+      document.getElementById("w-name").textContent = name;
+      show("s-waiting");
+      startWaitingPoll();
+    }
   }
 }
 
@@ -1003,11 +1072,23 @@ function buildCourts(teams) {
     };
   }
 
-  const mainSourceSize = Math.max(...queues.map(q => q.sourceSize || q.teamKeys.length));
-  const insertLimit = insertLimitByMainTeams(mainSourceSize);
+const maleTeamCount = keys.filter(k => teams[k].gender === "male").length;
+const femaleTeamCount = keys.filter(k => teams[k].gender === "female").length;
+const useGenderMain = gameMode === "separate" && maleTeamCount > 0 && femaleTeamCount > 0;
 
-  const mainQueues = queues.filter(q => (q.sourceSize || q.teamKeys.length) === mainSourceSize);
-  const smallQueues = queues.filter(q => (q.sourceSize || q.teamKeys.length) < mainSourceSize);
+const mainSourceSize = useGenderMain
+  ? maleTeamCount
+  : Math.max(...queues.map(q => q.sourceSize || q.teamKeys.length));
+
+const insertLimit = insertLimitByMainTeams(mainSourceSize);
+
+const mainQueues = useGenderMain
+  ? queues.filter(q => q.teamKeys.some(k => teams[k].gender === "male"))
+  : queues.filter(q => (q.sourceSize || q.teamKeys.length) === mainSourceSize);
+
+const smallQueues = useGenderMain
+  ? queues.filter(q => q.teamKeys.some(k => teams[k].gender === "female"))
+  : queues.filter(q => (q.sourceSize || q.teamKeys.length) < mainSourceSize);
 
   smallQueues.forEach(q => {
     while (q.matches.length < insertLimit) {
@@ -1068,24 +1149,29 @@ function chooseSmallCourt() {
   return court;
 }
 
-  function takeFrom(list, busy) {
-    const candidates = list
-      .filter(q => q.matches.length > 0)
-      .sort((a, b) => b.matches.length - a.matches.length);
+function takeFrom(list, busy) {
+  const candidates = list.filter(q => q.matches.length > 0);
+  if (!candidates.length) return null;
 
-    const picked = candidates.find(q => {
-      const m = q.matches[0];
-      return !busy.has(m.t1) && !busy.has(m.t2);
-    });
+  candidates.sort((a, b) => {
+    const ar = a.played / Math.max(a.played + a.matches.length, 1);
+    const br = b.played / Math.max(b.played + b.matches.length, 1);
+    return ar - br || b.matches.length - a.matches.length;
+  });
 
-    if (!picked) return null;
+  const picked = candidates.find(q => {
+    const m = q.matches[0];
+    return !busy.has(m.t1) && !busy.has(m.t2);
+  });
 
-    const match = picked.matches.shift();
-    picked.played++;
-    busy.add(match.t1);
-    busy.add(match.t2);
-    return match;
-  }
+  if (!picked) return null;
+
+  const match = picked.matches.shift();
+  picked.played++;
+  busy.add(match.t1);
+  busy.add(match.t2);
+  return match;
+}
 
   function takeScheduledSmall(busy, slotIndex) {
     if ((slotIndex + 1) % 3 !== 0) return null;
