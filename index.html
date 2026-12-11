@@ -66,7 +66,9 @@ input:focus{border-color:#4f46e5}
       <button class="tab" data-tab="join" onclick="switchTab(this)">➕ 参加者</button>
     </div>
     <div id="h-err" class="error"></div>
-    <input id="h-name" type="text" placeholder="あなたの名前"/>
+    <p style="font-size:.8rem;color:#6b7280;margin-bottom:.35rem">名前 <span style="font-size:.72rem;color:#4f46e5;font-weight:700">※ひらがなフルネーム</span></p>
+    <input id="h-name" type="text" placeholder="フルネーム（ひらがな・例：やまだたろう）" style="margin-bottom:.3rem"/>
+    <p style="font-size:.7rem;color:#9ca3af;margin-bottom:.75rem">※再入室時に同じ名前で自動復帰します（空白は自動で省かれます）</p>
     <p style="font-size:.8rem;color:#6b7280;margin-bottom:.5rem">性別</p>
     <div class="tgl-grp">
       <button class="tgl on-blue" id="g-male" onclick="selectGender('male')">👦 男子</button>
@@ -240,7 +242,8 @@ input:focus{border-color:#4f46e5}
       </div>
       <div class="card">
         <div style="font-size:.85rem;font-weight:700;color:#374151;margin-bottom:1rem">➕ スマホなし参加者を追加</div>
-        <input id="manual-name" type="text" placeholder="名前"/>
+        <p style="font-size:.78rem;color:#6b7280;margin-bottom:.35rem">名前 <span style="font-size:.72rem;color:#059669;font-weight:700">※ひらがなフルネーム</span></p>
+        <input id="manual-name" type="text" placeholder="フルネーム（ひらがな・例：やまだたろう）"/>
         <div class="tgl-grp">
           <button class="tgl on-blue" id="manual-male" onclick="setManualGender('male')">👦 男子</button>
           <button class="tgl" id="manual-female" onclick="setManualGender('female')">👧 女子</button>
@@ -424,8 +427,16 @@ function setManualLevel(l) {
 
 function showErr(msg) { const e = document.getElementById("h-err"); e.textContent = msg; e.style.display = msg ? "block" : "none"; }
 
+function normalizeName(raw) {
+  return (raw || "")
+    .normalize("NFKC")
+    .replace(/[\s\u3000]+/g, "")
+    .replace(/[\u30A1-\u30F6\u30FD\u30FE]/g, ch => String.fromCharCode(ch.charCodeAt(0) - 0x60));
+}
+
 function findSameNameParticipants(room, name) {
-  const matches = Object.values(room?.participants || {}).filter(p => p && p.name === name);
+  const target = normalizeName(name);
+  const matches = Object.values(room?.participants || {}).filter(p => p && normalizeName(p.name) === target);
   if (matches.length === 0) return { primary: null, duplicates: [] };
   const rank = s => s === "approved" ? 0 : s === "waiting" ? 1 : 2;
   matches.sort((a, b) => rank(a.status) - rank(b.status) || (b.joinedAt || 0) - (a.joinedAt || 0));
@@ -455,8 +466,8 @@ async function syncMemberInTeams(code, room, memberId, updatedFields) {
 }
 
 async function addManualPlayer() {
-  const name = document.getElementById("manual-name").value.trim();
-  if (!name) { alert("名前を入力してください"); return; }
+  const name = normalizeName(document.getElementById("manual-name").value);
+  if (!name) { alert("名前（ひらがなフルネーム）を入力してください"); return; }
   const room = await dbGet(`rooms/${roomCode}`);
   const { primary, duplicates } = findSameNameParticipants(room, name);
   const id = primary ? primary.id : ("manual_" + genId());
@@ -611,9 +622,10 @@ async function completeJoinRoom(code, name, chosenLevel, room) {
 }
 
 async function homeAction() {
-  const name = document.getElementById("h-name").value.trim();
+  const name = normalizeName(document.getElementById("h-name").value);
+  document.getElementById("h-name").value = name;
   showErr("");
-  if (!name) return showErr("名前を入力してください");
+  if (!name) return showErr("名前（ひらがなフルネーム）を入力してください");
   myName = name;
   localStorage.setItem("myName", name);
   if (currentTab === "create") {
