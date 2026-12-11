@@ -288,6 +288,7 @@ input:focus{border-color:#4f46e5}
     <div id="a-teams-sec" class="card" style="display:none">
       <div style="display:flex;align-items:center;gap:.5rem;margin-bottom:1rem;font-size:.85rem;font-weight:700;color:#374151">
         <div style="width:8px;height:8px;border-radius:50%;background:#8b5cf6"></div>チーム結果
+        <span style="margin-left:auto;font-size:.72rem;color:#6b7280;font-weight:500">👆 名前タップで帰宅/復帰</span>
       </div>
       <div id="a-teams-list"></div>
     </div>
@@ -475,14 +476,18 @@ function findSameNameParticipants(room, name) {
   return { primary: matches[0], duplicates: matches.slice(1) };
 }
 
+async function removeMemberFromTeams(code, room, memberId) {
+  for (const [teamKey, team] of Object.entries(room?.teams || {})) {
+    if (team?.members && team.members[memberId]) {
+      await dbSet(`rooms/${code}/teams/${teamKey}/members/${memberId}`, null);
+    }
+  }
+}
+
 async function cleanupDuplicateParticipants(code, room, duplicates) {
   for (const dup of duplicates) {
     await dbSet(`rooms/${code}/participants/${dup.id}`, null);
-    for (const [teamKey, team] of Object.entries(room?.teams || {})) {
-      if (team?.members && team.members[dup.id]) {
-        await dbSet(`rooms/${code}/teams/${teamKey}/members/${dup.id}`, null);
-      }
-    }
+    await removeMemberFromTeams(code, room, dup.id);
   }
 }
 
@@ -510,12 +515,12 @@ async function addManualPlayer() {
   }
   await dbSet(`rooms/${roomCode}/participants/${id}`, {
     id, name, gender: manualGender, grade: manualGrade, level: levelToSave,
-    status: "approved", manual: true, joinedAt: Date.now()
+    status: "approved", manual: true, left: false, joinedAt: Date.now()
   });
   if (primary) {
     const updatedFields = isSplit
-      ? { name, gender: manualGender, grade: manualGrade, level: levelToSave }
-      : { name, gender: manualGender, grade: manualGrade };
+      ? { name, gender: manualGender, grade: manualGrade, level: levelToSave, left: false }
+      : { name, gender: manualGender, grade: manualGrade, left: false };
     await syncMemberInTeams(roomCode, room, id, updatedFields);
   }
   document.getElementById("manual-name").value = "";
@@ -617,11 +622,11 @@ async function completeJoinRoom(code, name, chosenLevel, room) {
     const levelToSave = isSplit ? chosenLevel : (primary.level || null);
     await dbSet(`rooms/${code}/participants/${targetId}`, {
       id: targetId, name, status: nextStatus,
-      gender: myGender, grade: myGrade, level: levelToSave, joinedAt: Date.now()
+      gender: myGender, grade: myGrade, level: levelToSave, left: false, joinedAt: Date.now()
     });
     const updatedFields = isSplit
-      ? { name, gender: myGender, grade: myGrade, level: levelToSave }
-      : { name, gender: myGender, grade: myGrade };
+      ? { name, gender: myGender, grade: myGrade, level: levelToSave, left: false }
+      : { name, gender: myGender, grade: myGrade, left: false };
     await syncMemberInTeams(code, room, targetId, updatedFields);
     roomCode = code;
     localStorage.setItem("roomCode", code);
@@ -643,7 +648,7 @@ async function completeJoinRoom(code, name, chosenLevel, room) {
     const nextStatus = room.gameStarted ? "waiting" : "approved";
     await dbSet(`rooms/${code}/participants/${myId}`, {
       id: myId, name, status: nextStatus,
-      gender: myGender, grade: myGrade, level: levelToSave, joinedAt: Date.now()
+      gender: myGender, grade: myGrade, level: levelToSave, left: false, joinedAt: Date.now()
     });
     roomCode = code;
     localStorage.setItem("roomCode", code);
@@ -781,11 +786,14 @@ function renderParticipant(room) {
     document.getElementById("p-court").textContent = myMatches.length > 0 ? `📍 全 ${myMatches.length} 試合（スケジュールを確認）` : "";
 
     const mems = Object.values(myTeam.members || {});
-    document.getElementById("p-member-title").textContent = `あなたのチームメンバー（${mems.length}人）`;
-    document.getElementById("p-members").innerHTML = mems.map(m => `
-      <div class="row">
-        <div class="av" style="background:${c.bg}">${m.name[0]}</div>
-        <span style="flex:1;font-size:.9rem;color:#1f2937">${m.name}</span>
+    const activeMems = mems.filter(m => !m.left);
+    const orderedMems = [...activeMems, ...mems.filter(m => m.left)];
+    document.getElementById("p-member-title").textContent = `あなたのチームメンバー（${activeMems.length}人）`;
+    document.getElementById("p-members").innerHTML = orderedMems.map(m => `
+      <div class="row" style="${m.left ? 'opacity:.5' : ''}">
+        <div class="av" style="background:${m.left ? '#9ca3af' : c.bg}">${m.name[0]}</div>
+        <span style="flex:1;font-size:.9rem;color:${m.left ? '#9ca3af' : '#1f2937'};${m.left ? 'text-decoration:line-through' : ''}">${m.name}</span>
+        ${m.left ? '<span style="font-size:.68rem;background:#f3f4f6;color:#6b7280;padding:.15rem .45rem;border-radius:9999px">🏠帰宅</span>' : ''}
         ${gradeLabel(m.grade) ? `<span style="font-size:.7rem;color:#6b7280">${gradeLabel(m.grade)}</span>` : ""}
         <span style="font-size:.75rem">${m.gender==='male'?'👦':'👧'}</span>
         ${room.splitLevel ? `<span style="font-size:.72rem;color:${m.level==='gachi'?'#ef4444':'#10b981'}">${levelLabel(m.level)}</span>` : ""}
@@ -801,7 +809,7 @@ function renderParticipant(room) {
     }
 
     document.getElementById("p-all").innerHTML = teamKeys.map(k => {
-      const t = teams[k]; const col = tCol(k); const ms = Object.values(t.members || {});
+      const t = teams[k]; const col = tCol(k); const ms = Object.values(t.members || {}).filter(m => !m.left);
       const tag = makeTeamTag(t);
       return `<div style="margin-bottom:.75rem">
         <div style="display:flex;align-items:center;gap:.5rem;margin-bottom:.4rem">
@@ -1058,7 +1066,9 @@ function renderAdmin(room) {
 
   const parts = Object.values(room.participants || {});
   const waiting = parts.filter(p => p.status === "waiting");
-  const approved = parts.filter(p => p.status === "approved");
+  const approvedAll = parts.filter(p => p.status === "approved");
+  const approved = approvedAll.filter(p => !p.left);
+  const leftParts = approvedAll.filter(p => p.left);
   const teamEntries = Object.entries(room.teams || {});
   const teamKeys = Object.keys(room.teams || {});
 
@@ -1076,11 +1086,12 @@ function renderAdmin(room) {
 
   document.getElementById("a-code").textContent = roomCode;
   const gradeStat = (freshCount || seniorCount) ? ` 🔰${freshCount} ⭐${seniorCount}` : "";
+  const leftStat = leftParts.length > 0 ? ` 🏠帰宅:${leftParts.length}人` : "";
   const waitStat = waiting.length > 0 ? ` 申請中: ${waiting.length}人` : "";
   // stats: splitLevel ON なら性別＋レベルを両方表示
   document.getElementById("a-stats").textContent = splitLevel
-    ? `参加者: ${approved.length}人 👦${approved.filter(p=>p.gender==='male').length} 👧${approved.filter(p=>p.gender==='female').length}${gradeStat} 🔥${approved.filter(p=>p.level==='gachi').length} 😊${approved.filter(p=>p.level==='enjoy').length}${waitStat}`
-    : `参加者: ${approved.length}人 👦${approved.filter(p=>p.gender==='male').length} 👧${approved.filter(p=>p.gender==='female').length}${gradeStat}${waitStat}`;
+    ? `参加者: ${approved.length}人 👦${approved.filter(p=>p.gender==='male').length} 👧${approved.filter(p=>p.gender==='female').length}${gradeStat} 🔥${approved.filter(p=>p.level==='gachi').length} 😊${approved.filter(p=>p.level==='enjoy').length}${leftStat}${waitStat}`
+    : `参加者: ${approved.length}人 👦${approved.filter(p=>p.gender==='male').length} 👧${approved.filter(p=>p.gender==='female').length}${gradeStat}${leftStat}${waitStat}`;
   document.getElementById("a-badge").textContent = room.gameStarted ? "🏃 試合中" : "⏳ 待機中";
   document.getElementById("a-badge").style.background = room.gameStarted ? "#10b981" : "#4f46e5";
 
@@ -1141,16 +1152,18 @@ function renderAdmin(room) {
   sb.style.background = unselectedApproved > 0 ? "#9ca3af" : (room.gameStarted ? "#8b5cf6" : "#4f46e5");
 
   // 参加者一覧
-  document.getElementById("a-approved-title").textContent = `参加者一覧 (${approved.length}人)`;
-  document.getElementById("a-approved-list").innerHTML = approved.length === 0
+  document.getElementById("a-approved-title").textContent = `参加者一覧 (${approved.length}人${leftParts.length ? ` / 帰宅${leftParts.length}人` : ""})`;
+  const orderedApproved = [...approved, ...leftParts];
+  document.getElementById("a-approved-list").innerHTML = orderedApproved.length === 0
     ? '<div class="empty">まだ参加者がいません</div>'
-    : approved.map(p => {
+    : orderedApproved.map(p => {
         const entry = teamEntries.find(([k,t]) => t.members && Object.values(t.members).some(m => m.id === p.id));
         const col = entry ? tCol(entry[0]) : null;
-        return `<div class="row">
-          <div class="av" style="background:${col?col.light:"#f3f4f6"};color:${col?col.text:"#6b7280"}">${p.name[0]}</div>
+        return `<div class="row" style="${p.left ? 'opacity:.6' : ''}">
+          <div class="av" style="background:${p.left ? '#e5e7eb' : (col?col.light:'#f3f4f6')};color:${p.left ? '#9ca3af' : (col?col.text:'#6b7280')}">${p.name[0]}</div>
           <div style="flex:1">
-            <span style="font-size:.9rem;font-weight:500;color:#1f2937">${p.name}</span>
+            <span style="font-size:.9rem;font-weight:500;color:${p.left ? '#9ca3af' : '#1f2937'};${p.left ? 'text-decoration:line-through' : ''}">${p.name}</span>
+            ${p.left ? '<span style="font-size:.68rem;background:#f3f4f6;color:#6b7280;padding:.1rem .4rem;border-radius:9999px;margin-left:.25rem">🏠帰宅中</span>' : ''}
             ${gradeShort(p.grade) ? `<span style="font-size:.72rem;margin-left:.2rem">${gradeShort(p.grade)}</span>` : ''}
             <span style="font-size:.75rem;margin-left:.2rem">${p.gender==='male'?'👦':'👧'}</span>
             ${splitLevel ? (p.level
@@ -1159,6 +1172,7 @@ function renderAdmin(room) {
             ${entry ? `<div style="font-size:.75rem;color:${col.text};font-weight:600">チーム ${tNum(entry[0])}</div>` : ''}
           </div>
           ${splitLevel && !p.level ? `<button class="btn-sm" style="background:#d1fae5;color:#065f46;padding:.25rem .45rem;margin-right:.25rem" onclick="setParticipantLevelByAdmin('${p.id}','enjoy')">😊</button><button class="btn-sm" style="background:#fee2e2;color:#b91c1c;padding:.25rem .45rem;margin-right:.25rem" onclick="setParticipantLevelByAdmin('${p.id}','gachi')">🔥</button>` : ''}
+          <button class="btn-sm" style="background:${p.left?'#dbeafe':'#f3f4f6'};color:${p.left?'#1d4ed8':'#4b5563'};margin-right:.25rem" onclick="toggleParticipantLeft('${p.id}')">${p.left ? '↩ 復帰' : '🏠 帰宅'}</button>
           <button class="btn-sm btn-kick" onclick="kickUser('${p.id}')">キック</button>
         </div>`;
       }).join("");
@@ -1167,16 +1181,23 @@ function renderAdmin(room) {
   if (room.gameStarted && teamKeys.length > 0) {
     document.getElementById("a-teams-sec").style.display = "block";
     document.getElementById("a-teams-list").innerHTML = teamKeys.map(k => {
-      const t = room.teams[k]; const col = tCol(k); const ms = Object.values(t.members || {});
+      const t = room.teams[k]; const col = tCol(k);
+      const allMs = Object.values(t.members || {});
+      const activeMs = allMs.filter(m => !m.left);
+      const leftMs = allMs.filter(m => m.left);
+      const orderedMs = [...activeMs, ...leftMs];
       const tag = makeTeamTag(t);
       return `<div style="background:${col.light};border:2px solid ${col.border};border-radius:.75rem;padding:.75rem 1rem;margin-bottom:.75rem">
         <div style="display:flex;align-items:center;gap:.5rem;margin-bottom:.5rem">
           <span style="background:${col.bg};color:white;font-size:.8rem;font-weight:800;padding:.25rem .75rem;border-radius:9999px">チーム ${tNum(k)}</span>
-          <span style="font-size:.8rem;color:${col.text};font-weight:600">${ms.length}人</span>
+          <span style="font-size:.8rem;color:${col.text};font-weight:600">${activeMs.length}人</span>
+          ${leftMs.length > 0 ? `<span style="font-size:.72rem;color:#6b7280">（🏠帰宅${leftMs.length}）</span>` : ''}
           ${tag}
         </div>
         <div style="display:flex;flex-wrap:wrap;gap:.4rem">
-          ${ms.map(m => `<span style="background:white;color:${col.text};font-size:.75rem;padding:.2rem .6rem;border-radius:9999px">${m.name} ${gradeShort(m.grade)}${m.gender==='male'?'👦':'👧'}${splitLevel && levelLabel(m.level)?` ${levelLabel(m.level)}`:''}</span>`).join("")}
+          ${orderedMs.map(m => m.left
+            ? `<span onclick="toggleMemberLeft('${k}','${m.id}')" style="background:#f3f4f6;color:#9ca3af;border:1px dashed #d1d5db;font-size:.75rem;padding:.2rem .6rem;border-radius:9999px;text-decoration:line-through;opacity:.7;cursor:pointer">${m.name} ${gradeShort(m.grade)}${m.gender==='male'?'👦':'👧'}<span style="text-decoration:none;margin-left:.2rem">🏠</span></span>`
+            : `<span onclick="toggleMemberLeft('${k}','${m.id}')" style="background:white;color:${col.text};border:1px solid ${col.border};font-size:.75rem;padding:.2rem .6rem;border-radius:9999px;cursor:pointer">${m.name} ${gradeShort(m.grade)}${m.gender==='male'?'👦':'👧'}${splitLevel && levelLabel(m.level)?` ${levelLabel(m.level)}`:''}</span>`).join("")}
         </div>
       </div>`;
     }).join("");
@@ -1237,7 +1258,7 @@ function dealIntoChunkedTeams(orderedMembers, sz) {
 // ▼ 変更⑨: doShuffle を splitLevel × gameMode の4パターンに対応
 async function doShuffle() {
   const room = await dbGet(`rooms/${roomCode}`);
-  const base = Object.values(room.participants || {}).filter(p => p.status === "approved");
+  const base = Object.values(room.participants || {}).filter(p => p.status === "approved" && !p.left);
   if (room.splitLevel && base.some(p => !p.level)) {
     alert("まだレベルを選択していない参加者がいます");
     return;
@@ -1795,7 +1816,11 @@ function clearLocal() {
 async function leaveRoom() {
   showConfirm("退出しますか？", async () => {
     stopPoll();
-    if (roomCode && myId) await dbSet(`rooms/${roomCode}/participants/${myId}/status`, "kicked");
+    if (roomCode && myId) {
+      await dbSet(`rooms/${roomCode}/participants/${myId}/status`, "kicked");
+      const room = await dbGet(`rooms/${roomCode}`);
+      if (room) await removeMemberFromTeams(roomCode, room, myId);
+    }
     clearLocal();
     if (globalThis.location?.pathname) globalThis.history?.replaceState?.(null, "", globalThis.location.pathname);
     show("s-home");
@@ -1812,13 +1837,54 @@ async function exitRoom() {
   });
 }
 
+async function toggleMemberLeft(teamKey, memberId) {
+  if (!roomCode) return;
+  const room = await dbGet(`rooms/${roomCode}`);
+  if (!room) return;
+  const teamMember = room.teams?.[teamKey]?.members?.[memberId];
+  const part = room.participants?.[memberId];
+  const curLeft = (teamMember ? teamMember.left : part?.left) === true;
+  const nextLeft = !curLeft;
+  if (teamMember) {
+    await dbSet(`rooms/${roomCode}/teams/${teamKey}/members/${memberId}/left`, nextLeft);
+  }
+  if (part) {
+    await dbSet(`rooms/${roomCode}/participants/${memberId}/left`, nextLeft);
+  } else if (memberId === room.adminId) {
+    adminJoin = !nextLeft;
+    await dbSet(`rooms/${roomCode}/adminJoin`, adminJoin);
+  }
+  const latest = await dbGet(`rooms/${roomCode}`);
+  if (latest) renderAdmin(latest);
+}
+
+async function toggleParticipantLeft(memberId) {
+  if (!roomCode) return;
+  const room = await dbGet(`rooms/${roomCode}`);
+  const part = room?.participants?.[memberId];
+  if (!part) return;
+  const nextLeft = !(part.left === true);
+  await dbSet(`rooms/${roomCode}/participants/${memberId}/left`, nextLeft);
+  await syncMemberInTeams(roomCode, room, memberId, { left: nextLeft });
+  const latest = await dbGet(`rooms/${roomCode}`);
+  if (latest) renderAdmin(latest);
+}
+
 async function approveAll() {
   const room = await dbGet(`rooms/${roomCode}`);
   for (const p of Object.values(room.participants || {}).filter(p => p.status === "waiting"))
     await dbSet(`rooms/${roomCode}/participants/${p.id}/status`, "approved");
 }
 async function approveUser(id) { await dbSet(`rooms/${roomCode}/participants/${id}/status`, "approved"); }
-async function kickUser(id) { await dbSet(`rooms/${roomCode}/participants/${id}/status`, "kicked"); }
+async function kickUser(id) {
+  await dbSet(`rooms/${roomCode}/participants/${id}/status`, "kicked");
+  const room = await dbGet(`rooms/${roomCode}`);
+  if (room) {
+    await removeMemberFromTeams(roomCode, room, id);
+    const latest = await dbGet(`rooms/${roomCode}`);
+    if (latest) renderAdmin(latest);
+  }
+}
 
 // ▼ addLate も splitLevel に対応
 async function addLate(id) {
@@ -1839,10 +1905,12 @@ async function addLate(id) {
     candidates = entries.filter(([,t]) => t.gender === participant.gender);
   }
   if (!candidates.length) { alert("追加できるチームがありません"); return; }
-  candidates.sort((a,b) => Object.keys(a[1].members||{}).length - Object.keys(b[1].members||{}).length);
+  const activeCount = t => Object.values(t.members || {}).filter(m => !m.left).length;
+  candidates.sort((a,b) => activeCount(a[1]) - activeCount(b[1]));
   const [targetKey, targetTeam] = candidates[0];
-  await dbSet(`rooms/${roomCode}/teams/${targetKey}/members`, {...(targetTeam.members||{}), [participant.id]: {...participant, lateJoin:true}});
+  await dbSet(`rooms/${roomCode}/teams/${targetKey}/members`, {...(targetTeam.members||{}), [participant.id]: {...participant, left:false, lateJoin:true}});
   await dbSet(`rooms/${roomCode}/participants/${id}/status`, "approved");
+  await dbSet(`rooms/${roomCode}/participants/${id}/left`, false);
   alert(`チーム ${tNum(targetKey)} に追加しました`);
 }
 
