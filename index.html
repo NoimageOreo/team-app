@@ -106,6 +106,7 @@ input:focus{border-color:#4f46e5}
       <p id="w-code" style="font-size:2rem;font-weight:900;color:#b45309;letter-spacing:.3em"></p>
     </div>
     <p style="font-size:.75rem;color:#92400e;margin-top:.75rem">参加名: <strong id="w-name"></strong></p>
+    <button onclick="openProfileDialog()" style="margin-top:.85rem;background:#fef3c7;border:1px solid #fcd34d;color:#b45309;border-radius:.65rem;padding:.4rem .85rem;font-size:.76rem;font-weight:700;cursor:pointer;display:inline-block">✏️ 入力情報を修正する</button><br/>
     <button onclick="leaveRoom()" style="margin-top:1rem;background:none;border:none;color:#9ca3af;font-size:.8rem;cursor:pointer">🚪 退出する</button>
   </div>
 </div>
@@ -129,6 +130,7 @@ input:focus{border-color:#4f46e5}
       <p style="color:#059669;font-size:.95rem;font-weight:800;margin-bottom:.3rem">参加完了しました！</p>
       <p style="color:#6b7280;font-size:.82rem">管理者がチーム分けを行うまでお待ちください</p>
       <p id="p-wait-info" style="color:#9ca3af;font-size:.75rem;margin-top:.6rem"></p>
+      <button onclick="openProfileDialog()" style="margin-top:.85rem;background:#eef2ff;border:1px solid #c7d2fe;color:#4338ca;border-radius:.65rem;padding:.45rem .9rem;font-size:.78rem;font-weight:700;cursor:pointer">✏️ 入力情報を修正する</button>
     </div>
     <div id="p-members-card" class="card" style="display:none">
       <h3 id="p-member-title" style="font-size:.85rem;font-weight:700;color:#374151;margin-bottom:.75rem"></h3>
@@ -142,6 +144,7 @@ input:focus{border-color:#4f46e5}
       <h3 style="font-size:.85rem;font-weight:700;color:#374151;margin-bottom:.75rem">全チーム</h3>
       <div id="p-all"></div>
     </div>
+    <button id="p-edit-profile-btn" onclick="openProfileDialog()" style="display:none;width:100%;background:white;border:1px solid #e5e7eb;color:#4f46e5;border-radius:.75rem;font-size:.8rem;font-weight:700;padding:.6rem;cursor:pointer;margin-top:.5rem">✏️ 入力情報（名前・性別・学年）を修正する</button>
     <button onclick="leaveRoom()" style="width:100%;background:none;border:none;color:#9ca3af;font-size:.8rem;padding:.5rem;cursor:pointer;margin-top:.5rem">🚪 退出する</button>
   </div>
 </div>
@@ -344,6 +347,22 @@ const tCol = k => COLORS[parseInt(k.replace('team','')) % COLORS.length];
 const levelLabel = l => l === 'gachi' ? '🔥ガチ' : l === 'enjoy' ? '😊エンジョイ' : '';
 const gradeLabel = g => g === 'freshman' ? '🔰新入生' : g === 'senior' ? '⭐上級生' : '';
 const gradeShort = g => g === 'freshman' ? '🔰' : g === 'senior' ? '⭐' : '';
+const ROOM_TTL_MS = 24 * 60 * 60 * 1000;
+function escapeHtml(str) {
+  return String(str ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+function firstCharEscaped(name) {
+  const ch = Array.from(String(name ?? ""))[0] || "?";
+  return escapeHtml(ch);
+}
+function escapeAttrId(str) {
+  return escapeHtml(String(str ?? "").replace(/\\/g, "\\\\").replace(/'/g, "\\'"));
+}
 
 // ===== 状態変数 =====
 let myId = localStorage.getItem("myId") || genId();
@@ -355,8 +374,9 @@ let myGrade = localStorage.getItem("myGrade") || "freshman";
 let myLevel = localStorage.getItem("myLevel") || "gachi";
 let joinLevel = null;
 let isAdminSession = localStorage.getItem("isAdmin") === "true";
-let pollTimer = null, currentTab = "create";
+let pollTimer = null, activePollFn = null, pollInFlightPromise = null, lastPollStart = 0, pollGeneration = 0, currentTab = "create";
 let levelDialogOpen = false, levelDialogMode = null, pendingModalLevel = null, pendingJoinContext = null;
+let profileDialogOpen = false, editGender = "male", editGrade = "freshman", editLevel = null;
 let qrWithRoom = true;
 // ▼ 変更③: gameMode は "mixed"/"separate" のみ、splitLevel を独立変数に
 let adminJoin = true, divMode = "count", gameMode = "mixed", courtNum = 2;
@@ -605,6 +625,154 @@ function checkNeedLevelPrompt(room, me) {
   }
 }
 
+// ===== プロフィール修正ダイアログ =====
+function showProfErr(msg) {
+  const e = document.getElementById("prof-err");
+  e.textContent = msg;
+  e.style.display = msg ? "block" : "none";
+}
+
+function pickProfileGender(g) {
+  editGender = g;
+  document.getElementById("prof-male").className = "tgl" + (g === "male" ? " on-blue on" : "");
+  document.getElementById("prof-female").className = "tgl" + (g === "female" ? " on-pink on" : "");
+}
+
+function pickProfileGrade(g) {
+  editGrade = g;
+  document.getElementById("prof-freshman").className = "tgl" + (g === "freshman" ? " on" : "");
+  document.getElementById("prof-senior").className = "tgl" + (g === "senior" ? " on" : "");
+}
+
+function pickProfileLevel(l) {
+  editLevel = l;
+  document.getElementById("prof-enjoy").className = "tgl" + (l === "enjoy" ? " on" : "");
+  document.getElementById("prof-gachi").className = "tgl" + (l === "gachi" ? " on" : "");
+}
+
+function closeProfileDialog() {
+  profileDialogOpen = false;
+  document.getElementById("profile-dialog").style.display = "none";
+  showProfErr("");
+}
+
+async function openProfileDialog() {
+  if (!roomCode || !myId) return;
+  const room = await dbGet(`rooms/${roomCode}`);
+  const me = room?.participants?.[myId];
+  if (!room || !me || me.status === "kicked") return;
+  document.getElementById("prof-name").value = me.name || myName || "";
+  pickProfileGender(me.gender || myGender || "male");
+  pickProfileGrade(me.grade || myGrade || "freshman");
+  const isSplit = room.splitLevel === true;
+  document.getElementById("prof-level-sec").style.display = isSplit ? "block" : "none";
+  pickProfileLevel(isSplit ? (me.level || myLevel || "enjoy") : null);
+  document.getElementById("prof-started-note").style.display = room.gameStarted ? "block" : "none";
+  showProfErr("");
+  const saveBtn = document.getElementById("prof-save-btn");
+  saveBtn.disabled = false;
+  saveBtn.style.opacity = "1";
+  profileDialogOpen = true;
+  document.getElementById("profile-dialog").style.display = "flex";
+}
+
+async function saveProfileEdit() {
+  const newName = normalizeName(document.getElementById("prof-name").value);
+  document.getElementById("prof-name").value = newName;
+  showProfErr("");
+  if (!newName) return showProfErr("名前（ひらがなフルネーム）を入力してください");
+  const saveBtn = document.getElementById("prof-save-btn");
+  saveBtn.disabled = true;
+  saveBtn.style.opacity = ".4";
+  try {
+    const room = await dbGet(`rooms/${roomCode}`);
+    const me = room?.participants?.[myId];
+    if (!room || !me || me.status === "kicked") {
+      closeProfileDialog();
+      return;
+    }
+    const conflict = Object.values(room.participants || {}).find(
+      p => p && p.id !== myId && p.status !== "kicked" && normalizeName(p.name) === newName
+    );
+    if (conflict) {
+      showProfErr("その名前はすでに他の参加者が登録しています");
+      return;
+    }
+    const isSplit = room.splitLevel === true;
+    if (isSplit && !editLevel) {
+      showProfErr("レベル（エンジョイ / ガチ）を選択してください");
+      return;
+    }
+    const nextLevel = isSplit ? editLevel : (me.level || null);
+    const updatedMe = { ...me, name: newName, gender: editGender, grade: editGrade, level: nextLevel };
+    await dbSet(`rooms/${roomCode}/participants/${myId}`, updatedMe);
+    const syncFields = isSplit
+      ? { name: newName, gender: editGender, grade: editGrade, level: nextLevel }
+      : { name: newName, gender: editGender, grade: editGrade };
+    await syncMemberInTeams(roomCode, room, myId, syncFields);
+
+    myName = newName;
+    localStorage.setItem("myName", newName);
+    document.getElementById("h-name").value = newName;
+    selectGender(editGender);
+    selectGrade(editGrade);
+    if (isSplit && editLevel) {
+      myLevel = editLevel;
+      localStorage.setItem("myLevel", editLevel);
+    }
+    document.getElementById("w-name").textContent = newName;
+    closeProfileDialog();
+    const latest = await dbGet(`rooms/${roomCode}`);
+    if (latest && document.getElementById("s-participant").style.display !== "none") {
+      renderParticipant(latest);
+    }
+  } finally {
+    saveBtn.disabled = false;
+    saveBtn.style.opacity = "1";
+  }
+}
+
+// ===== 古いルームの自動お掃除 =====
+function getRoomLastActivityTs(r) {
+  if (!r || typeof r !== "object") return 0;
+  let maxTs = 0;
+  const check = v => { if (typeof v === "number" && Number.isFinite(v) && v >= 1e12 && v > maxTs) maxTs = v; };
+  check(r.createdAt);
+  check(r.updatedAt);
+  check(r.timer?.endTime);
+  for (const p of Object.values(r.participants || {})) {
+    if (p) check(p.joinedAt);
+  }
+  return maxTs;
+}
+
+async function cleanupOldRoomsAndPickCode() {
+  const now = Date.now();
+  const activeCodes = new Set();
+  try {
+    const allRooms = await dbGet("rooms");
+    if (allRooms && typeof allRooms === "object") {
+      for (const [rCode, rData] of Object.entries(allRooms)) {
+        if (!rData || typeof rData !== "object") continue;
+        const ts = getRoomLastActivityTs(rData);
+        if (ts > 0 && (now - ts) > ROOM_TTL_MS) {
+          await dbSet(`rooms/${rCode}`, null);
+        } else {
+          activeCodes.add(rCode);
+          if (!rData.createdAt) {
+            await dbSet(`rooms/${rCode}/createdAt`, ts > 0 ? ts : now);
+          }
+        }
+      }
+    }
+  } catch (e) {}
+  let code = genCode();
+  for (let i = 0; i < 20 && activeCodes.has(code); i++) {
+    code = genCode();
+  }
+  return code;
+}
+
 // ===== ホームアクション =====
 async function completeJoinRoom(code, name, chosenLevel, room) {
   const { primary, duplicates } = findSameNameParticipants(room, name);
@@ -678,13 +846,13 @@ async function homeAction() {
   if (currentTab === "create") {
     const pw = prompt("管理者パスワードを入力してください");
     if (pw !== ADMIN_PASSWORD) return showErr("パスワードが違います");
-    const code = genCode();
+    const code = await cleanupOldRoomsAndPickCode();
     // ▼ 変更④: DB初期値に splitLevel を追加
     await dbSet(`rooms/${code}`, {
       adminId: myId, adminName: name, teamSize: 5,
       gameMode: "mixed", courtNum: 2, divMode: "count", adminJoin: true,
       adminLevel: myLevel || "gachi", adminGrade: myGrade || "senior",
-      splitLevel: false, campusOnly: false,
+      splitLevel: false, campusOnly: false, createdAt: Date.now(),
       participants: {}, teams: {}, gameStarted: false,
       timer: { endTime: null, duration: 300000, baseDuration: 300000, isRunning: false }
     });
@@ -727,6 +895,7 @@ async function enforceCampusOnlyInPoll(room) {
       const chk = await isCampusNetworkAllowed();
       if (!chk.allowed) {
         closeLevelDialog();
+        closeProfileDialog();
         stopPoll();
         clearLocal();
         show("s-home");
@@ -742,17 +911,64 @@ async function enforceCampusOnlyInPoll(room) {
 }
 
 // ===== ポーリング =====
-function startPoll(fn) { stopPoll(); fn(); pollTimer = setInterval(fn, 1500); }
-function stopPoll() { if (pollTimer) { clearInterval(pollTimer); pollTimer = null; } }
+async function runActivePoll(force = false) {
+  const fn = activePollFn;
+  const gen = pollGeneration;
+  if (!fn) return;
+  if (!force && document.hidden === true) return;
+  if (pollInFlightPromise) {
+    if (!force && (Date.now() - lastPollStart) >= 200) return;
+    try { await pollInFlightPromise; } catch (e) {}
+    if (gen !== pollGeneration || activePollFn !== fn) return;
+    if (!force && document.hidden === true) return;
+    if (pollInFlightPromise) return;
+  }
+  lastPollStart = Date.now();
+  const p = (async () => {
+    try { await fn(); } catch (e) {}
+  })();
+  pollInFlightPromise = p;
+  try {
+    await p;
+  } finally {
+    if (pollInFlightPromise === p) pollInFlightPromise = null;
+  }
+}
+
+function startPoll(fn) {
+  stopPoll();
+  activePollFn = fn;
+  runActivePoll(true);
+  pollTimer = setInterval(() => runActivePoll(false), 1500);
+}
+
+function stopPoll() {
+  pollGeneration++;
+  activePollFn = null;
+  pollInFlightPromise = null;
+  if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
+}
+
+function onAppForeground() {
+  if (document.hidden === true) return;
+  updateTimerUI();
+  if (activePollFn) runActivePoll(true);
+}
+document.addEventListener?.("visibilitychange", () => { if (!document.hidden) onAppForeground(); });
+globalThis.addEventListener?.("focus", () => { if (!document.hidden) onAppForeground(); });
 
 function startWaitingPoll() {
   startPoll(async () => {
     const room = await dbGet(`rooms/${roomCode}`);
-    if (!room) { closeLevelDialog(); stopPoll(); clearLocal(); show("s-home"); return; }
+    if (!room) { closeLevelDialog(); closeProfileDialog(); stopPoll(); clearLocal(); show("s-home"); return; }
     if (!(await enforceCampusOnlyInPoll(room))) return;
     const me = room.participants?.[myId];
     if (!me) return;
-    if (me.status === "kicked") { closeLevelDialog(); stopPoll(); clearLocal(); show("s-home"); showErr("管理者により退出させられました"); return; }
+    if (me.status === "kicked") { closeLevelDialog(); closeProfileDialog(); stopPoll(); clearLocal(); show("s-home"); showErr("管理者により退出させられました"); return; }
+    if (me.name) {
+      myName = me.name;
+      document.getElementById("w-name").textContent = me.name;
+    }
     checkNeedLevelPrompt(room, me);
     if (me.status === "approved") { stopPoll(); renderParticipant(room); show("s-participant"); startParticipantPoll(); }
   });
@@ -763,6 +979,8 @@ function renderParticipant(room) {
   const teams = room.teams || {};
   const teamKeys = Object.keys(teams);
   const myKey = teamKeys.find(k => teams[k].members && Object.values(teams[k].members).some(m => m.id === myId));
+  const me = room.participants?.[myId];
+  if (me?.name) myName = me.name;
 
   if (myKey && room.gameStarted) {
     const myTeam = teams[myKey];
@@ -791,8 +1009,8 @@ function renderParticipant(room) {
     document.getElementById("p-member-title").textContent = `あなたのチームメンバー（${activeMems.length}人）`;
     document.getElementById("p-members").innerHTML = orderedMems.map(m => `
       <div class="row" style="${m.left ? 'opacity:.5' : ''}">
-        <div class="av" style="background:${m.left ? '#9ca3af' : c.bg}">${m.name[0]}</div>
-        <span style="flex:1;font-size:.9rem;color:${m.left ? '#9ca3af' : '#1f2937'};${m.left ? 'text-decoration:line-through' : ''}">${m.name}</span>
+        <div class="av" style="background:${m.left ? '#9ca3af' : c.bg}">${firstCharEscaped(m.name)}</div>
+        <span style="flex:1;font-size:.9rem;color:${m.left ? '#9ca3af' : '#1f2937'};${m.left ? 'text-decoration:line-through' : ''}">${escapeHtml(m.name)}</span>
         ${m.left ? '<span style="font-size:.68rem;background:#f3f4f6;color:#6b7280;padding:.15rem .45rem;border-radius:9999px">🏠帰宅</span>' : ''}
         ${gradeLabel(m.grade) ? `<span style="font-size:.7rem;color:#6b7280">${gradeLabel(m.grade)}</span>` : ""}
         <span style="font-size:.75rem">${m.gender==='male'?'👦':'👧'}</span>
@@ -818,18 +1036,26 @@ function renderParticipant(room) {
           ${tag}
         </div>
         <div style="display:flex;flex-wrap:wrap;gap:.4rem;padding-left:.5rem">
-          ${ms.map(m => `<span style="background:${col.light};color:${col.text};font-size:.75rem;padding:.2rem .6rem;border-radius:9999px">${m.name}${m.id===myId?" 👈":""}</span>`).join("")}
+          ${ms.map(m => `<span style="background:${col.light};color:${col.text};font-size:.75rem;padding:.2rem .6rem;border-radius:9999px">${escapeHtml(m.name)}${m.id===myId?" 👈":""}</span>`).join("")}
         </div>
       </div>`;
     }).join("");
     document.getElementById("p-all-card").style.display = "block";
+    document.getElementById("p-edit-profile-btn").style.display = "block";
   } else {
     document.getElementById("p-hero").style.display = "none";
     document.getElementById("p-members-card").style.display = "none";
     document.getElementById("p-schedule-card").style.display = "none";
     document.getElementById("p-all-card").style.display = "none";
+    document.getElementById("p-edit-profile-btn").style.display = "none";
     document.getElementById("p-wait").style.display = "block";
-    document.getElementById("p-wait-info").textContent = roomCode && myName ? `ルーム: ${roomCode} ／ 参加名: ${myName}` : "";
+    const pName = me?.name || myName;
+    const pGender = (me?.gender || myGender) === "female" ? "👧女子" : "👦男子";
+    const pGrade = gradeLabel(me?.grade || myGrade || "freshman");
+    const pLvl = room.splitLevel && (me?.level || null) ? `・${levelLabel(me.level)}` : "";
+    document.getElementById("p-wait-info").textContent = roomCode && pName
+      ? `ルーム: ${roomCode} ／ ${pName}（${pGender}${pGrade ? "・" + pGrade : ""}${pLvl}）`
+      : "";
   }
   syncTimerFromDB(room);
 }
@@ -873,10 +1099,10 @@ function renderMatches(matches, highlightKey = null) {
 function startParticipantPoll() {
   startPoll(async () => {
     const room = await dbGet(`rooms/${roomCode}`);
-    if (!room) { closeLevelDialog(); stopPoll(); clearLocal(); show("s-home"); return; }
+    if (!room) { closeLevelDialog(); closeProfileDialog(); stopPoll(); clearLocal(); show("s-home"); return; }
     if (!(await enforceCampusOnlyInPoll(room))) return;
     const me = room.participants?.[myId];
-    if (!me || me.status === "kicked") { closeLevelDialog(); stopPoll(); clearLocal(); show("s-home"); showErr("管理者により退出させられました"); return; }
+    if (!me || me.status === "kicked") { closeLevelDialog(); closeProfileDialog(); stopPoll(); clearLocal(); show("s-home"); showErr("管理者により退出させられました"); return; }
     checkNeedLevelPrompt(room, me);
     renderParticipant(room);
   });
@@ -896,6 +1122,7 @@ function syncTimerFromDB(room) {
 }
 
 function updateTimerUI() {
+  if (document.hidden === true) return;
   let left = timerState.isRunning && timerState.endTime ? Math.max(0, timerState.endTime - Date.now()) : (timerState.duration || 0);
   const m = Math.floor(left/60000).toString().padStart(2,'0');
   const s = Math.floor((left%60000)/1000).toString().padStart(2,'0');
@@ -1099,16 +1326,19 @@ function renderAdmin(room) {
   if (waiting.length > 0) {
     document.getElementById("a-req-sec").style.display = "block";
     document.getElementById("a-req-title").textContent = `入室申請 (${waiting.length}件)${room.gameStarted ? " — 途中参加" : ""}`;
-    document.getElementById("a-req-list").innerHTML = waiting.map(p => `
+    document.getElementById("a-req-list").innerHTML = waiting.map(p => {
+      const pid = escapeAttrId(p.id);
+      return `
       <div class="row">
-        <div class="av" style="background:#fef3c7;color:#d97706">${p.name[0]}</div>
-        <span style="flex:1;font-size:.9rem;color:#1f2937">${p.name}</span>
+        <div class="av" style="background:#fef3c7;color:#d97706">${firstCharEscaped(p.name)}</div>
+        <span style="flex:1;font-size:.9rem;color:#1f2937">${escapeHtml(p.name)}</span>
         <span style="font-size:.75rem;margin-right:.25rem">${gradeShort(p.grade) ? `${gradeShort(p.grade)} ` : ''}${p.gender==='male'?'👦':'👧'}${splitLevel ? (p.level ? ` ${levelLabel(p.level)}` : ' <span style="color:#f59e0b;font-weight:700">⏳未選択</span>') : ''}</span>
-        ${splitLevel && !p.level ? `<button class="btn-sm" style="background:#d1fae5;color:#065f46;padding:.25rem .45rem" onclick="setParticipantLevelByAdmin('${p.id}','enjoy')">😊</button>&nbsp;<button class="btn-sm" style="background:#fee2e2;color:#b91c1c;padding:.25rem .45rem" onclick="setParticipantLevelByAdmin('${p.id}','gachi')">🔥</button>&nbsp;` : ''}
+        ${splitLevel && !p.level ? `<button class="btn-sm" style="background:#d1fae5;color:#065f46;padding:.25rem .45rem" onclick="setParticipantLevelByAdmin('${pid}','enjoy')">😊</button>&nbsp;<button class="btn-sm" style="background:#fee2e2;color:#b91c1c;padding:.25rem .45rem" onclick="setParticipantLevelByAdmin('${pid}','gachi')">🔥</button>&nbsp;` : ''}
         ${room.gameStarted
-          ? `<button class="btn-sm btn-add" onclick="addLate('${p.id}')">追加</button>&nbsp;<button class="btn-sm btn-reject" onclick="kickUser('${p.id}')">拒否</button>`
-          : `<button class="btn-sm btn-approve" onclick="approveUser('${p.id}')">承認</button>&nbsp;<button class="btn-sm btn-reject" onclick="kickUser('${p.id}')">拒否</button>`}
-      </div>`).join("");
+          ? `<button class="btn-sm btn-add" onclick="addLate('${pid}')">追加</button>&nbsp;<button class="btn-sm btn-reject" onclick="kickUser('${pid}')">拒否</button>`
+          : `<button class="btn-sm btn-approve" onclick="approveUser('${pid}')">承認</button>&nbsp;<button class="btn-sm btn-reject" onclick="kickUser('${pid}')">拒否</button>`}
+      </div>`;
+    }).join("");
   } else {
     document.getElementById("a-req-sec").style.display = "none";
   }
@@ -1159,10 +1389,11 @@ function renderAdmin(room) {
     : orderedApproved.map(p => {
         const entry = teamEntries.find(([k,t]) => t.members && Object.values(t.members).some(m => m.id === p.id));
         const col = entry ? tCol(entry[0]) : null;
+        const pid = escapeAttrId(p.id);
         return `<div class="row" style="${p.left ? 'opacity:.6' : ''}">
-          <div class="av" style="background:${p.left ? '#e5e7eb' : (col?col.light:'#f3f4f6')};color:${p.left ? '#9ca3af' : (col?col.text:'#6b7280')}">${p.name[0]}</div>
+          <div class="av" style="background:${p.left ? '#e5e7eb' : (col?col.light:'#f3f4f6')};color:${p.left ? '#9ca3af' : (col?col.text:'#6b7280')}">${firstCharEscaped(p.name)}</div>
           <div style="flex:1">
-            <span style="font-size:.9rem;font-weight:500;color:${p.left ? '#9ca3af' : '#1f2937'};${p.left ? 'text-decoration:line-through' : ''}">${p.name}</span>
+            <span style="font-size:.9rem;font-weight:500;color:${p.left ? '#9ca3af' : '#1f2937'};${p.left ? 'text-decoration:line-through' : ''}">${escapeHtml(p.name)}</span>
             ${p.left ? '<span style="font-size:.68rem;background:#f3f4f6;color:#6b7280;padding:.1rem .4rem;border-radius:9999px;margin-left:.25rem">🏠帰宅中</span>' : ''}
             ${gradeShort(p.grade) ? `<span style="font-size:.72rem;margin-left:.2rem">${gradeShort(p.grade)}</span>` : ''}
             <span style="font-size:.75rem;margin-left:.2rem">${p.gender==='male'?'👦':'👧'}</span>
@@ -1171,9 +1402,9 @@ function renderAdmin(room) {
               : `<span style="font-size:.72rem;margin-left:.2rem;color:#f59e0b;font-weight:700">⏳未選択</span>`) : ''}
             ${entry ? `<div style="font-size:.75rem;color:${col.text};font-weight:600">チーム ${tNum(entry[0])}</div>` : ''}
           </div>
-          ${splitLevel && !p.level ? `<button class="btn-sm" style="background:#d1fae5;color:#065f46;padding:.25rem .45rem;margin-right:.25rem" onclick="setParticipantLevelByAdmin('${p.id}','enjoy')">😊</button><button class="btn-sm" style="background:#fee2e2;color:#b91c1c;padding:.25rem .45rem;margin-right:.25rem" onclick="setParticipantLevelByAdmin('${p.id}','gachi')">🔥</button>` : ''}
-          <button class="btn-sm" style="background:${p.left?'#dbeafe':'#f3f4f6'};color:${p.left?'#1d4ed8':'#4b5563'};margin-right:.25rem" onclick="toggleParticipantLeft('${p.id}')">${p.left ? '↩ 復帰' : '🏠 帰宅'}</button>
-          <button class="btn-sm btn-kick" onclick="kickUser('${p.id}')">キック</button>
+          ${splitLevel && !p.level ? `<button class="btn-sm" style="background:#d1fae5;color:#065f46;padding:.25rem .45rem;margin-right:.25rem" onclick="setParticipantLevelByAdmin('${pid}','enjoy')">😊</button><button class="btn-sm" style="background:#fee2e2;color:#b91c1c;padding:.25rem .45rem;margin-right:.25rem" onclick="setParticipantLevelByAdmin('${pid}','gachi')">🔥</button>` : ''}
+          <button class="btn-sm" style="background:${p.left?'#dbeafe':'#f3f4f6'};color:${p.left?'#1d4ed8':'#4b5563'};margin-right:.25rem" onclick="toggleParticipantLeft('${pid}')">${p.left ? '↩ 復帰' : '🏠 帰宅'}</button>
+          <button class="btn-sm btn-kick" onclick="kickUser('${pid}')">キック</button>
         </div>`;
       }).join("");
 
@@ -1195,9 +1426,12 @@ function renderAdmin(room) {
           ${tag}
         </div>
         <div style="display:flex;flex-wrap:wrap;gap:.4rem">
-          ${orderedMs.map(m => m.left
-            ? `<span onclick="toggleMemberLeft('${k}','${m.id}')" style="background:#f3f4f6;color:#9ca3af;border:1px dashed #d1d5db;font-size:.75rem;padding:.2rem .6rem;border-radius:9999px;text-decoration:line-through;opacity:.7;cursor:pointer">${m.name} ${gradeShort(m.grade)}${m.gender==='male'?'👦':'👧'}<span style="text-decoration:none;margin-left:.2rem">🏠</span></span>`
-            : `<span onclick="toggleMemberLeft('${k}','${m.id}')" style="background:white;color:${col.text};border:1px solid ${col.border};font-size:.75rem;padding:.2rem .6rem;border-radius:9999px;cursor:pointer">${m.name} ${gradeShort(m.grade)}${m.gender==='male'?'👦':'👧'}${splitLevel && levelLabel(m.level)?` ${levelLabel(m.level)}`:''}</span>`).join("")}
+          ${orderedMs.map(m => {
+            const ek = escapeAttrId(k), emid = escapeAttrId(m.id);
+            return m.left
+              ? `<span onclick="toggleMemberLeft('${ek}','${emid}')" style="background:#f3f4f6;color:#9ca3af;border:1px dashed #d1d5db;font-size:.75rem;padding:.2rem .6rem;border-radius:9999px;text-decoration:line-through;opacity:.7;cursor:pointer">${escapeHtml(m.name)} ${gradeShort(m.grade)}${m.gender==='male'?'👦':'👧'}<span style="text-decoration:none;margin-left:.2rem">🏠</span></span>`
+              : `<span onclick="toggleMemberLeft('${ek}','${emid}')" style="background:white;color:${col.text};border:1px solid ${col.border};font-size:.75rem;padding:.2rem .6rem;border-radius:9999px;cursor:pointer">${escapeHtml(m.name)} ${gradeShort(m.grade)}${m.gender==='male'?'👦':'👧'}${splitLevel && levelLabel(m.level)?` ${levelLabel(m.level)}`:''}</span>`;
+          }).join("")}
         </div>
       </div>`;
     }).join("");
@@ -1816,6 +2050,8 @@ function clearLocal() {
 async function leaveRoom() {
   showConfirm("退出しますか？", async () => {
     stopPoll();
+    closeLevelDialog();
+    closeProfileDialog();
     if (roomCode && myId) {
       await dbSet(`rooms/${roomCode}/participants/${myId}/status`, "kicked");
       const room = await dbGet(`rooms/${roomCode}`);
@@ -1997,6 +2233,38 @@ init();
     <div style="display:flex;gap:.75rem">
       <button id="level-dialog-cancel" onclick="cancelLevelDialog()" style="display:none;flex:1;padding:.75rem;border:2px solid #e5e7eb;border-radius:.75rem;background:white;font-weight:700;cursor:pointer;color:#374151">キャンセル</button>
       <button id="level-dialog-ok" onclick="submitDialogLevel()" disabled style="flex:1;padding:.75rem;border:none;border-radius:.75rem;background:#4f46e5;color:white;font-weight:700;cursor:pointer;opacity:.4">決定する</button>
+    </div>
+  </div>
+</div>
+
+<!-- プロフィール修正ダイアログ -->
+<div id="profile-dialog" onclick="if(event.target===this)closeProfileDialog()" style="display:none;position:fixed;top:0;left:0;width:100%;height:100%;background:rgba(0,0,0,.55);z-index:997;align-items:center;justify-content:center">
+  <div style="background:white;border-radius:1.25rem;padding:1.5rem;margin:1rem;max-width:340px;width:100%;box-shadow:0 20px 40px rgba(0,0,0,.25)">
+    <h3 style="font-size:1.05rem;font-weight:800;color:#1f2937;text-align:center;margin-bottom:.75rem">✏️ 入力情報を修正</h3>
+    <div id="prof-err" class="error"></div>
+    <p style="font-size:.78rem;color:#6b7280;margin-bottom:.3rem">名前 <span style="font-size:.7rem;color:#4f46e5;font-weight:700">※ひらがなフルネーム</span></p>
+    <input id="prof-name" type="text" placeholder="フルネーム（ひらがな・例：やまだたろう）" style="margin-bottom:.65rem"/>
+    <p style="font-size:.78rem;color:#6b7280;margin-bottom:.35rem">性別</p>
+    <div class="tgl-grp" style="margin-bottom:.65rem">
+      <button class="tgl" id="prof-male" onclick="pickProfileGender('male')">👦 男子</button>
+      <button class="tgl" id="prof-female" onclick="pickProfileGender('female')">👧 女子</button>
+    </div>
+    <p style="font-size:.78rem;color:#6b7280;margin-bottom:.35rem">学年・区分</p>
+    <div class="tgl-grp" style="margin-bottom:.65rem">
+      <button class="tgl" id="prof-freshman" onclick="pickProfileGrade('freshman')">🔰 新入生</button>
+      <button class="tgl" id="prof-senior" onclick="pickProfileGrade('senior')">⭐ 上級生</button>
+    </div>
+    <div id="prof-level-sec" style="display:none">
+      <p style="font-size:.78rem;color:#6b7280;margin-bottom:.35rem">レベル</p>
+      <div class="tgl-grp" style="margin-bottom:.65rem">
+        <button class="tgl" id="prof-enjoy" onclick="pickProfileLevel('enjoy')">😊 エンジョイ</button>
+        <button class="tgl" id="prof-gachi" onclick="pickProfileLevel('gachi')">🔥 ガチ</button>
+      </div>
+    </div>
+    <p id="prof-started-note" style="display:none;font-size:.72rem;color:#6b7280;background:#f9fafb;border-radius:.5rem;padding:.5rem .65rem;margin-bottom:.75rem;line-height:1.45">※すでにチーム分け済みのため、現在のチームのまま表示情報が更新されます（次の再チーム分けから新しい区分が反映されます）</p>
+    <div style="display:flex;gap:.75rem;margin-top:.5rem">
+      <button onclick="closeProfileDialog()" style="flex:1;padding:.75rem;border:2px solid #e5e7eb;border-radius:.75rem;background:white;font-weight:700;cursor:pointer;color:#374151">キャンセル</button>
+      <button id="prof-save-btn" onclick="saveProfileEdit()" style="flex:1;padding:.75rem;border:none;border-radius:.75rem;background:#4f46e5;color:white;font-weight:700;cursor:pointer">保存する</button>
     </div>
   </div>
 </div>
