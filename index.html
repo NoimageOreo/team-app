@@ -72,15 +72,15 @@ input:focus{border-color:#4f46e5}
       <button class="tgl on-blue" id="g-male" onclick="selectGender('male')">👦 男子</button>
       <button class="tgl" id="g-female" onclick="selectGender('female')">👧 女子</button>
     </div>
-    <div id="level-select" style="display:block">
+    <div id="join-fields" style="display:none;margin-top:.25rem">
+      <input id="h-code" type="text" placeholder="ルームコード（例: AB3X）" maxlength="4" oninput="onRoomCodeInput()" style="text-transform:uppercase;text-align:center;letter-spacing:.3em;font-weight:800"/>
+    </div>
+    <div id="level-select" style="display:none">
       <p style="font-size:.8rem;color:#6b7280;margin-bottom:.5rem;margin-top:.25rem">レベル</p>
       <div class="tgl-grp">
         <button class="tgl" id="l-enjoy" onclick="selectLevel('enjoy')">😊 エンジョイ</button>
-        <button class="tgl on" id="l-gachi" onclick="selectLevel('gachi')">🔥 ガチ</button>
+        <button class="tgl" id="l-gachi" onclick="selectLevel('gachi')">🔥 ガチ</button>
       </div>
-    </div>
-    <div id="join-fields" style="display:none;margin-top:.25rem">
-      <input id="h-code" type="text" placeholder="ルームコード（例: AB3X）" maxlength="4" style="text-transform:uppercase;text-align:center;letter-spacing:.3em;font-weight:800"/>
     </div>
     <button class="btn btn-indigo" id="h-btn" onclick="homeAction()">ルームを作成する</button>
   </div>
@@ -221,6 +221,13 @@ input:focus{border-color:#4f46e5}
           <div id="toggle-knob" style="position:absolute;width:18px;height:18px;background:white;border-radius:50%;top:3px;left:23px;transition:.3s"></div>
         </div>
       </div>
+      <div id="a-admin-level-sec" style="display:none;margin-bottom:1rem">
+        <p style="font-size:.8rem;color:#6b7280;margin-bottom:.4rem">管理者のレベル</p>
+        <div class="tgl-grp" style="margin-bottom:0">
+          <button class="tgl" id="admin-l-enjoy" onclick="setAdminLevel('enjoy')">😊 エンジョイ</button>
+          <button class="tgl on" id="admin-l-gachi" onclick="setAdminLevel('gachi')">🔥 ガチ</button>
+        </div>
+      </div>
       <div id="a-preview" style="background:#eef2ff;border-radius:.75rem;padding:.75rem 1rem;margin-bottom:1rem;font-size:.85rem;color:#4338ca;font-weight:600"></div>
       <button id="a-shuffle" onclick="doShuffle()" disabled style="width:100%;background:#4f46e5;color:white;border:none;padding:.9rem;border-radius:.75rem;font-size:.9rem;font-weight:700;cursor:pointer;opacity:.4">🔀 ランダムでチーム分けする</button>
     </div>
@@ -238,10 +245,12 @@ input:focus{border-color:#4f46e5}
           <button class="tgl on-blue" id="manual-male" onclick="setManualGender('male')">👦 男子</button>
           <button class="tgl" id="manual-female" onclick="setManualGender('female')">👧 女子</button>
         </div>
-        <p style="font-size:.8rem;color:#6b7280;margin-bottom:.5rem">レベル</p>
-        <div class="tgl-grp">
-          <button class="tgl" id="manual-enjoy" onclick="setManualLevel('enjoy')">😊 エンジョイ</button>
-          <button class="tgl on" id="manual-gachi" onclick="setManualLevel('gachi')">🔥 ガチ</button>
+        <div id="manual-level-sec" style="display:none">
+          <p style="font-size:.8rem;color:#6b7280;margin-bottom:.5rem">レベル</p>
+          <div class="tgl-grp">
+            <button class="tgl" id="manual-enjoy" onclick="setManualLevel('enjoy')">😊 エンジョイ</button>
+            <button class="tgl on" id="manual-gachi" onclick="setManualLevel('gachi')">🔥 ガチ</button>
+          </div>
         </div>
         <button class="btn btn-green" onclick="addManualPlayer()">参加者を追加</button>
       </div>
@@ -327,8 +336,10 @@ let roomCode = localStorage.getItem("roomCode") || "";
 let myName = localStorage.getItem("myName") || "";
 let myGender = localStorage.getItem("myGender") || "male";
 let myLevel = localStorage.getItem("myLevel") || "gachi";
+let joinLevel = null;
 let isAdminSession = localStorage.getItem("isAdmin") === "true";
 let pollTimer = null, currentTab = "create";
+let levelDialogOpen = false, levelDialogMode = null, pendingModalLevel = null, pendingJoinContext = null;
 // ▼ 変更③: gameMode は "mixed"/"separate" のみ、splitLevel を独立変数に
 let adminJoin = true, divMode = "count", gameMode = "mixed", courtNum = 2;
 let splitLevel = false; // ガチ/エンジョイでも分けるか
@@ -354,10 +365,30 @@ function switchTab(btn) {
   currentTab = btn.dataset.tab;
   const isJoin = currentTab === "join";
   document.getElementById("join-fields").style.display = isJoin ? "block" : "none";
-  document.getElementById("level-select").style.display = "block";
+  document.getElementById("level-select").style.display = "none";
   document.getElementById("h-btn").textContent = isJoin ? "入室申請する" : "ルームを作成する";
   document.getElementById("h-btn").className = "btn " + (isJoin ? "btn-green" : "btn-indigo");
   document.getElementById("h-err").style.display = "none";
+  if (isJoin) onRoomCodeInput();
+}
+
+async function onRoomCodeInput() {
+  const codeEl = document.getElementById("h-code");
+  const levelSelEl = document.getElementById("level-select");
+  const code = codeEl.value.trim().toUpperCase();
+  if (currentTab !== "join" || code.length !== 4) {
+    levelSelEl.style.display = "none";
+    return;
+  }
+  try {
+    const sl = await dbGet(`rooms/${code}/splitLevel`);
+    if (currentTab !== "join" || codeEl.value.trim().toUpperCase() !== code) return;
+    levelSelEl.style.display = sl === true ? "block" : "none";
+  } catch (e) {
+    if (currentTab === "join" && codeEl.value.trim().toUpperCase() === code) {
+      levelSelEl.style.display = "none";
+    }
+  }
 }
 
 function selectGender(g) {
@@ -369,12 +400,15 @@ function selectGender(g) {
 selectGender(myGender);
 
 function selectLevel(l) {
-  myLevel = l;
-  localStorage.setItem("myLevel", l);
-  document.getElementById("l-enjoy").className = "tgl" + (l==="enjoy" ? " on" : "");
-  document.getElementById("l-gachi").className = "tgl" + (l==="gachi" ? " on" : "");
+  joinLevel = l;
+  if (l) {
+    myLevel = l;
+    localStorage.setItem("myLevel", l);
+  }
+  document.getElementById("l-enjoy").className = "tgl" + (joinLevel==="enjoy" ? " on" : "");
+  document.getElementById("l-gachi").className = "tgl" + (joinLevel==="gachi" ? " on" : "");
 }
-selectLevel(myLevel);
+selectLevel(null);
 
 function setManualGender(g) {
   manualGender = g;
@@ -426,20 +460,156 @@ async function addManualPlayer() {
   const room = await dbGet(`rooms/${roomCode}`);
   const { primary, duplicates } = findSameNameParticipants(room, name);
   const id = primary ? primary.id : ("manual_" + genId());
+  const isSplit = room?.splitLevel === true;
+  const levelToSave = isSplit ? manualLevel : (primary?.level || null);
   if (duplicates.length > 0) {
     await cleanupDuplicateParticipants(roomCode, room, duplicates);
   }
   await dbSet(`rooms/${roomCode}/participants/${id}`, {
-    id, name, gender: manualGender, level: manualLevel,
+    id, name, gender: manualGender, level: levelToSave,
     status: "approved", manual: true, joinedAt: Date.now()
   });
   if (primary) {
-    await syncMemberInTeams(roomCode, room, id, { name, gender: manualGender, level: manualLevel });
+    const updatedFields = isSplit
+      ? { name, gender: manualGender, level: levelToSave }
+      : { name, gender: manualGender };
+    await syncMemberInTeams(roomCode, room, id, updatedFields);
   }
   document.getElementById("manual-name").value = "";
 }
 
+// ===== レベル選択ダイアログ =====
+function openLevelDialog(mode, joinCtx = null) {
+  levelDialogOpen = true;
+  levelDialogMode = mode;
+  pendingJoinContext = joinCtx;
+  pendingModalLevel = null;
+  document.getElementById("dlg-l-enjoy").className = "tgl";
+  document.getElementById("dlg-l-gachi").className = "tgl";
+  const okBtn = document.getElementById("level-dialog-ok");
+  okBtn.disabled = true;
+  okBtn.style.opacity = ".4";
+  document.getElementById("level-dialog-cancel").style.display = mode === "join" ? "block" : "none";
+  document.getElementById("level-dialog-desc").textContent = mode === "in-room"
+    ? "管理者がガチ / エンジョイ分けをONにしました。希望のレベルを選択してください。"
+    : "このルームではガチ / エンジョイを分けてチームを作成します。希望を選んでください。";
+  document.getElementById("level-dialog").style.display = "flex";
+}
+
+function closeLevelDialog() {
+  levelDialogOpen = false;
+  levelDialogMode = null;
+  pendingJoinContext = null;
+  pendingModalLevel = null;
+  document.getElementById("level-dialog").style.display = "none";
+}
+
+function cancelLevelDialog() {
+  if (levelDialogMode === "join") closeLevelDialog();
+}
+
+function pickDialogLevel(l) {
+  pendingModalLevel = l;
+  document.getElementById("dlg-l-enjoy").className = "tgl" + (l === "enjoy" ? " on" : "");
+  document.getElementById("dlg-l-gachi").className = "tgl" + (l === "gachi" ? " on" : "");
+  const okBtn = document.getElementById("level-dialog-ok");
+  okBtn.disabled = false;
+  okBtn.style.opacity = "1";
+}
+
+async function submitDialogLevel() {
+  if (!pendingModalLevel) return;
+  const chosen = pendingModalLevel;
+  const mode = levelDialogMode;
+  const ctx = pendingJoinContext;
+  const okBtn = document.getElementById("level-dialog-ok");
+  okBtn.disabled = true;
+  okBtn.style.opacity = ".4";
+  try {
+    if (mode === "join" && ctx) {
+      selectLevel(chosen);
+      closeLevelDialog();
+      await completeJoinRoom(ctx.code, ctx.name, chosen, ctx.room);
+    } else if (mode === "in-room") {
+      myLevel = chosen;
+      localStorage.setItem("myLevel", chosen);
+      await dbSet(`rooms/${roomCode}/participants/${myId}/level`, chosen);
+      const room = await dbGet(`rooms/${roomCode}`);
+      if (room) await syncMemberInTeams(roomCode, room, myId, { level: chosen });
+      closeLevelDialog();
+      if (room && document.getElementById("s-participant").style.display !== "none") {
+        renderParticipant(room);
+      }
+    }
+  } catch (e) {
+    if (levelDialogOpen) {
+      okBtn.disabled = false;
+      okBtn.style.opacity = "1";
+    }
+  }
+}
+
+function checkNeedLevelPrompt(room, me) {
+  if (room?.splitLevel === true && me && me.status !== "kicked" && !me.level) {
+    if (!levelDialogOpen) openLevelDialog("in-room");
+  } else if (levelDialogOpen && levelDialogMode === "in-room") {
+    closeLevelDialog();
+  }
+}
+
 // ===== ホームアクション =====
+async function completeJoinRoom(code, name, chosenLevel, room) {
+  const { primary, duplicates } = findSameNameParticipants(room, name);
+  const isSplit = room?.splitLevel === true;
+  if (primary) {
+    const targetId = primary.id;
+    myId = targetId;
+    localStorage.setItem("myId", myId);
+    if (duplicates.length > 0) {
+      await cleanupDuplicateParticipants(code, room, duplicates);
+    }
+    const nextStatus = primary.status === "approved" ? "approved" : "waiting";
+    const levelToSave = isSplit ? chosenLevel : (primary.level || null);
+    await dbSet(`rooms/${code}/participants/${targetId}`, {
+      id: targetId, name, status: nextStatus,
+      gender: myGender, level: levelToSave, joinedAt: Date.now()
+    });
+    const updatedFields = isSplit
+      ? { name, gender: myGender, level: levelToSave }
+      : { name, gender: myGender };
+    await syncMemberInTeams(code, room, targetId, updatedFields);
+    roomCode = code;
+    localStorage.setItem("roomCode", code);
+    localStorage.setItem("isAdmin", "false");
+    isAdminSession = false;
+    if (nextStatus === "approved") {
+      const latestRoom = await dbGet(`rooms/${code}`);
+      renderParticipant(latestRoom || room);
+      show("s-participant");
+      startParticipantPoll();
+    } else {
+      document.getElementById("w-code").textContent = code;
+      document.getElementById("w-name").textContent = name;
+      show("s-waiting");
+      startWaitingPoll();
+    }
+  } else {
+    const levelToSave = isSplit ? chosenLevel : null;
+    await dbSet(`rooms/${code}/participants/${myId}`, {
+      id: myId, name, status: "waiting",
+      gender: myGender, level: levelToSave, joinedAt: Date.now()
+    });
+    roomCode = code;
+    localStorage.setItem("roomCode", code);
+    localStorage.setItem("isAdmin", "false");
+    isAdminSession = false;
+    document.getElementById("w-code").textContent = code;
+    document.getElementById("w-name").textContent = name;
+    show("s-waiting");
+    startWaitingPoll();
+  }
+}
+
 async function homeAction() {
   const name = document.getElementById("h-name").value.trim();
   showErr("");
@@ -454,6 +624,7 @@ async function homeAction() {
     await dbSet(`rooms/${code}`, {
       adminId: myId, adminName: name, teamSize: 5,
       gameMode: "mixed", courtNum: 2, divMode: "count", adminJoin: true,
+      adminLevel: myLevel || "gachi",
       splitLevel: false,
       participants: {}, teams: {}, gameStarted: false,
       timer: { endTime: null, duration: 300000, baseDuration: 300000, isRunning: false }
@@ -469,48 +640,17 @@ async function homeAction() {
     if (code.length !== 4) return showErr("ルームコードは4文字です");
     const room = await dbGet(`rooms/${code}`);
     if (!room) return showErr("ルームが見つかりません");
-    const { primary, duplicates } = findSameNameParticipants(room, name);
-    if (primary) {
-      const targetId = primary.id;
-      myId = targetId;
-      localStorage.setItem("myId", myId);
-      if (duplicates.length > 0) {
-        await cleanupDuplicateParticipants(code, room, duplicates);
-      }
-      const nextStatus = primary.status === "approved" ? "approved" : "waiting";
-      await dbSet(`rooms/${code}/participants/${targetId}`, {
-        id: targetId, name, status: nextStatus,
-        gender: myGender, level: myLevel, joinedAt: Date.now()
-      });
-      await syncMemberInTeams(code, room, targetId, { name, gender: myGender, level: myLevel });
-      roomCode = code;
-      localStorage.setItem("roomCode", code);
-      localStorage.setItem("isAdmin", "false");
-      isAdminSession = false;
-      if (nextStatus === "approved") {
-        const latestRoom = await dbGet(`rooms/${code}`);
-        renderParticipant(latestRoom || room);
-        show("s-participant");
-        startParticipantPoll();
+    if (room.splitLevel === true) {
+      const levelSelEl = document.getElementById("level-select");
+      if (levelSelEl.style.display !== "none") {
+        if (!joinLevel) return showErr("レベル（エンジョイ / ガチ）を選択してください");
+        await completeJoinRoom(code, name, joinLevel, room);
       } else {
-        document.getElementById("w-code").textContent = code;
-        document.getElementById("w-name").textContent = name;
-        show("s-waiting");
-        startWaitingPoll();
+        levelSelEl.style.display = "block";
+        openLevelDialog("join", { code, name, room });
       }
     } else {
-      await dbSet(`rooms/${code}/participants/${myId}`, {
-        id: myId, name, status: "waiting",
-        gender: myGender, level: myLevel, joinedAt: Date.now()
-      });
-      roomCode = code;
-      localStorage.setItem("roomCode", code);
-      localStorage.setItem("isAdmin", "false");
-      isAdminSession = false;
-      document.getElementById("w-code").textContent = code;
-      document.getElementById("w-name").textContent = name;
-      show("s-waiting");
-      startWaitingPoll();
+      await completeJoinRoom(code, name, null, room);
     }
   }
 }
@@ -521,10 +661,13 @@ function stopPoll() { if (pollTimer) { clearInterval(pollTimer); pollTimer = nul
 
 function startWaitingPoll() {
   startPoll(async () => {
-    const me = await dbGet(`rooms/${roomCode}/participants/${myId}`);
+    const room = await dbGet(`rooms/${roomCode}`);
+    if (!room) { closeLevelDialog(); stopPoll(); clearLocal(); show("s-home"); return; }
+    const me = room.participants?.[myId];
     if (!me) return;
-    if (me.status === "approved") { stopPoll(); const room = await dbGet(`rooms/${roomCode}`); renderParticipant(room); show("s-participant"); startParticipantPoll(); }
-    if (me.status === "kicked") { stopPoll(); clearLocal(); show("s-home"); showErr("管理者により退出させられました"); }
+    if (me.status === "kicked") { closeLevelDialog(); stopPoll(); clearLocal(); show("s-home"); showErr("管理者により退出させられました"); return; }
+    checkNeedLevelPrompt(room, me);
+    if (me.status === "approved") { stopPoll(); renderParticipant(room); show("s-participant"); startParticipantPoll(); }
   });
 }
 
@@ -562,7 +705,7 @@ function renderParticipant(room) {
         <div class="av" style="background:${c.bg}">${m.name[0]}</div>
         <span style="flex:1;font-size:.9rem;color:#1f2937">${m.name}</span>
         <span style="font-size:.75rem">${m.gender==='male'?'👦':'👧'}</span>
-        <span style="font-size:.72rem;color:${m.level==='gachi'?'#ef4444':'#10b981'}">${levelLabel(m.level)}</span>
+        ${room.splitLevel ? `<span style="font-size:.72rem;color:${m.level==='gachi'?'#ef4444':'#10b981'}">${levelLabel(m.level)}</span>` : ""}
         ${m.id===myId ? '<span style="font-size:.7rem;background:#d1fae5;color:#065f46;padding:.2rem .5rem;border-radius:9999px">あなた</span>' : ""}
       </div>`).join("");
     document.getElementById("p-members-card").style.display = "block";
@@ -631,10 +774,12 @@ function renderMatches(matches, highlightKey = null) {
 
 function startParticipantPoll() {
   startPoll(async () => {
-    const me = await dbGet(`rooms/${roomCode}/participants/${myId}`);
-    if (!me || me.status === "kicked") { stopPoll(); clearLocal(); show("s-home"); showErr("管理者により退出させられました"); return; }
     const room = await dbGet(`rooms/${roomCode}`);
-    if (room) renderParticipant(room);
+    if (!room) { closeLevelDialog(); stopPoll(); clearLocal(); show("s-home"); return; }
+    const me = room.participants?.[myId];
+    if (!me || me.status === "kicked") { closeLevelDialog(); stopPoll(); clearLocal(); show("s-home"); showErr("管理者により退出させられました"); return; }
+    checkNeedLevelPrompt(room, me);
+    renderParticipant(room);
   });
 }
 
@@ -706,6 +851,33 @@ async function toggleSplitLevel() {
   if (roomCode) await dbSet(`rooms/${roomCode}/splitLevel`, splitLevel);
   document.getElementById("split-level-bg").style.background = splitLevel ? "#8b5cf6" : "#d1d5db";
   document.getElementById("split-level-knob").style.left = splitLevel ? "23px" : "3px";
+  if (roomCode) {
+    const room = await dbGet(`rooms/${roomCode}`);
+    if (room) renderAdmin(room);
+  }
+}
+
+async function setAdminLevel(l) {
+  myLevel = l;
+  localStorage.setItem("myLevel", l);
+  document.getElementById("admin-l-enjoy").className = "tgl" + (l === "enjoy" ? " on" : "");
+  document.getElementById("admin-l-gachi").className = "tgl" + (l === "gachi" ? " on" : "");
+  if (roomCode) {
+    await dbSet(`rooms/${roomCode}/adminLevel`, l);
+    const room = await dbGet(`rooms/${roomCode}`);
+    if (room) renderAdmin(room);
+  }
+}
+
+async function setParticipantLevelByAdmin(id, level) {
+  if (!roomCode) return;
+  await dbSet(`rooms/${roomCode}/participants/${id}/level`, level);
+  const room = await dbGet(`rooms/${roomCode}`);
+  if (room) {
+    await syncMemberInTeams(roomCode, room, id, { level });
+    const latest = await dbGet(`rooms/${roomCode}`);
+    if (latest) renderAdmin(latest);
+  }
 }
 
 async function setCourtNum(num) {
@@ -727,6 +899,10 @@ async function toggleAdminJoin() {
   if (roomCode) await dbSet(`rooms/${roomCode}/adminJoin`, adminJoin);
   document.getElementById("toggle-bg").style.background = adminJoin ? "#4f46e5" : "#d1d5db";
   document.getElementById("toggle-knob").style.left = adminJoin ? "23px" : "3px";
+  if (roomCode) {
+    const room = await dbGet(`rooms/${roomCode}`);
+    if (room) renderAdmin(room);
+  }
 }
 async function setSize(n) { if (roomCode) await dbSet(`rooms/${roomCode}/teamSize`, n); }
 
@@ -750,6 +926,10 @@ function renderAdmin(room) {
   divMode = room.divMode || "count";
   adminJoin = room.adminJoin !== false;
   splitLevel = room.splitLevel === true;
+  if (room.adminLevel) {
+    myLevel = room.adminLevel;
+    localStorage.setItem("myLevel", myLevel);
+  }
 
   document.getElementById("mode-mixed").className = "tgl" + (gameMode==="mixed" ? " on" : "");
   document.getElementById("mode-sep").className = "tgl" + (gameMode==="separate" ? " on" : "");
@@ -766,6 +946,10 @@ function renderAdmin(room) {
   // splitLevel トグルUI同期
   document.getElementById("split-level-bg").style.background = splitLevel ? "#8b5cf6" : "#d1d5db";
   document.getElementById("split-level-knob").style.left = splitLevel ? "23px" : "3px";
+  document.getElementById("a-admin-level-sec").style.display = (splitLevel && adminJoin) ? "block" : "none";
+  document.getElementById("admin-l-enjoy").className = "tgl" + (myLevel === "enjoy" ? " on" : "");
+  document.getElementById("admin-l-gachi").className = "tgl" + (myLevel === "gachi" ? " on" : "");
+  document.getElementById("manual-level-sec").style.display = splitLevel ? "block" : "none";
 
   const parts = Object.values(room.participants || {});
   const waiting = parts.filter(p => p.status === "waiting");
@@ -799,7 +983,8 @@ function renderAdmin(room) {
       <div class="row">
         <div class="av" style="background:#fef3c7;color:#d97706">${p.name[0]}</div>
         <span style="flex:1;font-size:.9rem;color:#1f2937">${p.name}</span>
-        <span style="font-size:.75rem;margin-right:.25rem">${p.gender==='male'?'👦':'👧'} ${levelLabel(p.level)}</span>
+        <span style="font-size:.75rem;margin-right:.25rem">${p.gender==='male'?'👦':'👧'}${splitLevel ? (p.level ? ` ${levelLabel(p.level)}` : ' <span style="color:#f59e0b;font-weight:700">⏳未選択</span>') : ''}</span>
+        ${splitLevel && !p.level ? `<button class="btn-sm" style="background:#d1fae5;color:#065f46;padding:.25rem .45rem" onclick="setParticipantLevelByAdmin('${p.id}','enjoy')">😊</button>&nbsp;<button class="btn-sm" style="background:#fee2e2;color:#b91c1c;padding:.25rem .45rem" onclick="setParticipantLevelByAdmin('${p.id}','gachi')">🔥</button>&nbsp;` : ''}
         ${room.gameStarted
           ? `<button class="btn-sm btn-add" onclick="addLate('${p.id}')">追加</button>&nbsp;<button class="btn-sm btn-reject" onclick="kickUser('${p.id}')">拒否</button>`
           : `<button class="btn-sm btn-approve" onclick="approveUser('${p.id}')">承認</button>&nbsp;<button class="btn-sm btn-reject" onclick="kickUser('${p.id}')">拒否</button>`}
@@ -831,13 +1016,20 @@ function renderAdmin(room) {
       ? `参加 <strong>${totalCount}人</strong> ÷ <strong>${sz}人</strong> = 約 <strong>${Math.ceil(totalCount/sz)}チーム</strong>${totalCount%sz ? ` <span style="font-size:.75rem;color:#818cf8">（最終${totalCount%sz}人）</span>` : ""}`
       : `参加 <strong>${totalCount}人</strong> → <strong>${sz}チーム</strong>（各約${Math.floor(totalCount/sz)}〜${Math.ceil(totalCount/sz)}人）`;
   }
+  const unselectedApproved = splitLevel ? approved.filter(p => !p.level).length : 0;
+  if (unselectedApproved > 0) {
+    prev += `<div style="margin-top:.35rem;font-size:.78rem;color:#d97706">⏳ レベル未選択: ${unselectedApproved}人（参加者の画面で確認中・手動設定も可）</div>`;
+  }
   document.getElementById("a-preview").innerHTML = prev;
 
   const sb = document.getElementById("a-shuffle");
-  sb.disabled = totalCount < 2;
-  sb.style.opacity = totalCount < 2 ? "0.4" : "1";
-  sb.innerHTML = room.gameStarted ? "🔀 再チーム分け" : "🔀 ランダムでチーム分けする";
-  sb.style.background = room.gameStarted ? "#8b5cf6" : "#4f46e5";
+  const cantShuffle = totalCount < 2 || unselectedApproved > 0;
+  sb.disabled = cantShuffle;
+  sb.style.opacity = cantShuffle ? "0.4" : "1";
+  sb.innerHTML = unselectedApproved > 0
+    ? `⏳ レベル選択待ち（残り${unselectedApproved}人）`
+    : (room.gameStarted ? "🔀 再チーム分け" : "🔀 ランダムでチーム分けする");
+  sb.style.background = unselectedApproved > 0 ? "#9ca3af" : (room.gameStarted ? "#8b5cf6" : "#4f46e5");
 
   // 承認済み一覧
   document.getElementById("a-approved-title").textContent = `承認済み参加者 (${approved.length}人)`;
@@ -851,9 +1043,12 @@ function renderAdmin(room) {
           <div style="flex:1">
             <span style="font-size:.9rem;font-weight:500;color:#1f2937">${p.name}</span>
             <span style="font-size:.75rem;margin-left:.25rem">${p.gender==='male'?'👦':'👧'}</span>
-            <span style="font-size:.72rem;margin-left:.2rem;color:${p.level==='gachi'?'#ef4444':'#10b981'}">${levelLabel(p.level)}</span>
+            ${splitLevel ? (p.level
+              ? `<span style="font-size:.72rem;margin-left:.2rem;color:${p.level==='gachi'?'#ef4444':'#10b981'}">${levelLabel(p.level)}</span>`
+              : `<span style="font-size:.72rem;margin-left:.2rem;color:#f59e0b;font-weight:700">⏳未選択</span>`) : ''}
             ${entry ? `<div style="font-size:.75rem;color:${col.text};font-weight:600">チーム ${tNum(entry[0])}</div>` : ''}
           </div>
+          ${splitLevel && !p.level ? `<button class="btn-sm" style="background:#d1fae5;color:#065f46;padding:.25rem .45rem;margin-right:.25rem" onclick="setParticipantLevelByAdmin('${p.id}','enjoy')">😊</button><button class="btn-sm" style="background:#fee2e2;color:#b91c1c;padding:.25rem .45rem;margin-right:.25rem" onclick="setParticipantLevelByAdmin('${p.id}','gachi')">🔥</button>` : ''}
           <button class="btn-sm btn-kick" onclick="kickUser('${p.id}')">キック</button>
         </div>`;
       }).join("");
@@ -871,7 +1066,7 @@ function renderAdmin(room) {
           ${tag}
         </div>
         <div style="display:flex;flex-wrap:wrap;gap:.4rem">
-          ${ms.map(m => `<span style="background:white;color:${col.text};font-size:.75rem;padding:.2rem .6rem;border-radius:9999px">${m.name} ${m.gender==='male'?'👦':'👧'}${levelLabel(m.level)?` ${levelLabel(m.level)}`:''}</span>`).join("")}
+          ${ms.map(m => `<span style="background:white;color:${col.text};font-size:.75rem;padding:.2rem .6rem;border-radius:9999px">${m.name} ${m.gender==='male'?'👦':'👧'}${splitLevel && levelLabel(m.level)?` ${levelLabel(m.level)}`:''}</span>`).join("")}
         </div>
       </div>`;
     }).join("");
@@ -909,7 +1104,11 @@ function renderAdmin(room) {
 async function doShuffle() {
   const room = await dbGet(`rooms/${roomCode}`);
   const base = Object.values(room.participants || {}).filter(p => p.status === "approved");
-  const adminM = { id: myId, name: myName, status: "approved", gender: myGender, level: myLevel };
+  if (room.splitLevel && base.some(p => !p.level)) {
+    alert("まだレベルを選択していない参加者がいます");
+    return;
+  }
+  const adminM = { id: myId, name: myName, status: "approved", gender: myGender, level: room.adminLevel || myLevel || "gachi" };
   const all = adminJoin ? [adminM, ...base] : base;
   if (all.length < 2) return;
   const sz = room.teamSize || 5;
@@ -1300,6 +1499,7 @@ function confirmCancel() { document.getElementById("confirm-dialog").style.displ
 function clearLocal() {
   localStorage.removeItem("roomCode"); localStorage.removeItem("isAdmin"); localStorage.removeItem("myName");
   roomCode = ""; myName = "";
+  joinLevel = null; selectLevel(null);
 }
 
 async function leaveRoom() {
@@ -1331,6 +1531,7 @@ async function addLate(id) {
   const room = await dbGet(`rooms/${roomCode}`);
   const participant = room.participants[id];
   if (!participant) return;
+  if (room.splitLevel && !participant.level) { alert("この参加者はまだレベルを選択していません"); return; }
   const entries = Object.entries(room.teams || {});
   if (!entries.length) return;
   let candidates = entries;
@@ -1369,6 +1570,22 @@ async function init() {
 }
 init();
 </script>
+
+<!-- レベル選択ダイアログ -->
+<div id="level-dialog" style="display:none;position:fixed;top:0;left:0;width:100%;height:100%;background:rgba(0,0,0,.55);z-index:998;align-items:center;justify-content:center">
+  <div style="background:white;border-radius:1.25rem;padding:1.5rem;margin:1rem;max-width:320px;width:100%;box-shadow:0 20px 40px rgba(0,0,0,.25)">
+    <h3 style="font-size:1.05rem;font-weight:800;color:#1f2937;text-align:center;margin-bottom:.4rem">レベルを選択してください</h3>
+    <p id="level-dialog-desc" style="font-size:.8rem;color:#6b7280;text-align:center;line-height:1.5;margin-bottom:1rem"></p>
+    <div class="tgl-grp" style="margin-bottom:1.1rem">
+      <button class="tgl" id="dlg-l-enjoy" onclick="pickDialogLevel('enjoy')">😊 エンジョイ</button>
+      <button class="tgl" id="dlg-l-gachi" onclick="pickDialogLevel('gachi')">🔥 ガチ</button>
+    </div>
+    <div style="display:flex;gap:.75rem">
+      <button id="level-dialog-cancel" onclick="cancelLevelDialog()" style="display:none;flex:1;padding:.75rem;border:2px solid #e5e7eb;border-radius:.75rem;background:white;font-weight:700;cursor:pointer;color:#374151">キャンセル</button>
+      <button id="level-dialog-ok" onclick="submitDialogLevel()" disabled style="flex:1;padding:.75rem;border:none;border-radius:.75rem;background:#4f46e5;color:white;font-weight:700;cursor:pointer;opacity:.4">決定する</button>
+    </div>
+  </div>
+</div>
 
 <!-- 確認ダイアログ -->
 <div id="confirm-dialog" style="display:none;position:fixed;top:0;left:0;width:100%;height:100%;background:rgba(0,0,0,.5);z-index:999;align-items:center;justify-content:center">
