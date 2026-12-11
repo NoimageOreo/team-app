@@ -7,6 +7,7 @@
 <meta property="og:title" content="どーなっつ チーム分けアプリ" />
 <meta property="og:description" content="どーなっつ専用チーム分けアプリだよ～" />
 <meta property="og:type" content="website" />
+<script src="https://cdnjs.cloudflare.com/ajax/libs/qrcode-generator/1.4.4/qrcode.min.js"></script>
 <style>
 *{box-sizing:border-box;margin:0;padding:0}
 body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;background:#f3f4f6;min-height:100vh}
@@ -62,8 +63,8 @@ input:focus{border-color:#4f46e5}
     <h1 style="text-align:center;font-size:1.5rem;font-weight:800;color:#1f2937;margin-bottom:.25rem">どーなっつチーム分け</h1>
     <p style="text-align:center;font-size:.8rem;color:#6b7280;margin-bottom:1.5rem">チーム分けにつかってね</p>
     <div class="tabs">
-      <button class="tab on" data-tab="create" onclick="switchTab(this)">🛡 管理者</button>
-      <button class="tab" data-tab="join" onclick="switchTab(this)">➕ 参加者</button>
+      <button class="tab on" id="tab-create" data-tab="create" onclick="switchTab(this)">🛡 管理者</button>
+      <button class="tab" id="tab-join" data-tab="join" onclick="switchTab(this)">➕ 参加者</button>
     </div>
     <div id="h-err" class="error"></div>
     <p style="font-size:.8rem;color:#6b7280;margin-bottom:.35rem">名前 <span style="font-size:.72rem;color:#4f46e5;font-weight:700">※ひらがなフルネーム</span></p>
@@ -85,6 +86,7 @@ input:focus{border-color:#4f46e5}
       </div>
     </div>
     <button class="btn btn-indigo" id="h-btn" onclick="homeAction()">ルームを作成する</button>
+    <button onclick="openQrDialog(false)" style="width:100%;margin-top:.75rem;background:none;border:1px dashed #c7d2fe;color:#4f46e5;border-radius:.75rem;padding:.55rem;font-size:.78rem;font-weight:700;cursor:pointer">📱 参加用QRコードを表示・保存</button>
   </div>
 </div>
 
@@ -144,6 +146,7 @@ input:focus{border-color:#4f46e5}
       <div style="display:flex;align-items:center;gap:.75rem">
         <div id="a-code" style="font-size:2.5rem;font-weight:900;letter-spacing:.2em"></div>
         <button onclick="copyCode()" id="copy-btn" style="background:#4f46e5;border:none;color:white;padding:.5rem;border-radius:.5rem;cursor:pointer;font-size:1rem">📋</button>
+        <button onclick="openQrDialog(true)" id="qr-btn" style="background:#4f46e5;border:none;color:white;padding:.5rem .7rem;border-radius:.5rem;cursor:pointer;font-size:.82rem;font-weight:700">📱 QR</button>
         <span id="a-badge" style="font-size:.7rem;font-weight:700;padding:.2rem .6rem;border-radius:9999px;background:#4f46e5;margin-left:auto">⏳ 待機中</span>
       </div>
       <div id="a-stats" style="font-size:.75rem;color:#c7d2fe;margin-top:.5rem"></div>
@@ -314,6 +317,7 @@ checkCampusNetwork();
 // ===== 定数・設定 =====
 const ADMIN_PASSWORD = "donut";
 const DB = "https://divide-team-default-rtdb.firebaseio.com";
+const PUBLIC_APP_URL = "https://noimageoreo.github.io/team-app/";
 const COLORS = [
   {bg:"#3b82f6",light:"#eff6ff",border:"#bfdbfe",text:"#1d4ed8"},
   {bg:"#ef4444",light:"#fef2f2",border:"#fecaca",text:"#b91c1c"},
@@ -343,6 +347,7 @@ let joinLevel = null;
 let isAdminSession = localStorage.getItem("isAdmin") === "true";
 let pollTimer = null, currentTab = "create";
 let levelDialogOpen = false, levelDialogMode = null, pendingModalLevel = null, pendingJoinContext = null;
+let qrWithRoom = true;
 // ▼ 変更③: gameMode は "mixed"/"separate" のみ、splitLevel を独立変数に
 let adminJoin = true, divMode = "count", gameMode = "mixed", courtNum = 2;
 let splitLevel = false; // ガチ/エンジョイでも分けるか
@@ -1499,6 +1504,145 @@ function copyCode() {
   setTimeout(() => document.getElementById("copy-btn").textContent = "📋", 2000);
 }
 
+function getInviteUrl(withRoom = true) {
+  const loc = globalThis.location;
+  let base = PUBLIC_APP_URL;
+  if (loc && (loc.protocol === "http:" || loc.protocol === "https:") &&
+      loc.hostname !== "localhost" && loc.hostname !== "127.0.0.1") {
+    base = loc.href.split("?")[0].split("#")[0];
+  }
+  if (withRoom && roomCode) {
+    return `${base}?room=${encodeURIComponent(roomCode)}`;
+  }
+  return `${base}?mode=join`;
+}
+
+function drawQrMatrix(canvas, text, size = 240) {
+  if (typeof qrcode !== "function" || !canvas || !canvas.getContext) return false;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return false;
+  const qr = qrcode(0, "M");
+  qr.addData(text);
+  qr.make();
+  const count = qr.getModuleCount();
+  const marginModules = 3;
+  const totalModules = count + marginModules * 2;
+  const cell = Math.max(1, Math.floor(size / totalModules));
+  const actualSize = cell * totalModules;
+  canvas.width = actualSize;
+  canvas.height = actualSize;
+  ctx.fillStyle = "#ffffff";
+  ctx.fillRect(0, 0, actualSize, actualSize);
+  ctx.fillStyle = "#111827";
+  for (let r = 0; r < count; r++) {
+    for (let c = 0; c < count; c++) {
+      if (qr.isDark(r, c)) {
+        ctx.fillRect((c + marginModules) * cell, (r + marginModules) * cell, cell, cell);
+      }
+    }
+  }
+  return true;
+}
+
+function openQrDialog(withRoom = true) {
+  qrWithRoom = !!(withRoom && roomCode);
+  renderQrDialog();
+  document.getElementById("qr-dialog").style.display = "flex";
+}
+
+function setQrMode(withRoom) {
+  qrWithRoom = !!(withRoom && roomCode);
+  renderQrDialog();
+}
+
+function renderQrDialog() {
+  const hasRoom = !!roomCode;
+  document.getElementById("qr-mode-grp").style.display = hasRoom ? "flex" : "none";
+  document.getElementById("qr-mode-room").className = "tgl" + (qrWithRoom ? " on" : "");
+  document.getElementById("qr-mode-app").className = "tgl" + (!qrWithRoom ? " on" : "");
+  const url = getInviteUrl(qrWithRoom);
+  document.getElementById("qr-url-text").textContent = url;
+  const badge = document.getElementById("qr-room-badge");
+  if (qrWithRoom && roomCode) {
+    badge.textContent = `ルームコード: ${roomCode}`;
+    badge.style.display = "inline-block";
+    document.getElementById("qr-desc").textContent = "スマホのカメラで読み取ると、ルームコード入力済みの参加画面が開きます";
+  } else {
+    badge.style.display = "none";
+    document.getElementById("qr-desc").textContent = "スマホのカメラで読み取ると、参加者タブが直接開きます（ビラ・掲示用）";
+  }
+  const canvas = document.getElementById("qr-canvas");
+  const fallbackImg = document.getElementById("qr-fallback-img");
+  if (drawQrMatrix(canvas, url, 240)) {
+    canvas.style.display = "block";
+    fallbackImg.style.display = "none";
+  } else {
+    canvas.style.display = "none";
+    fallbackImg.src = `https://api.qrserver.com/v1/create-qr-code/?size=240x240&margin=12&data=${encodeURIComponent(url)}`;
+    fallbackImg.style.display = "block";
+  }
+}
+
+function closeQrDialog() {
+  document.getElementById("qr-dialog").style.display = "none";
+}
+
+function copyInviteUrl() {
+  const url = getInviteUrl(qrWithRoom);
+  navigator.clipboard?.writeText(url).catch(() => {});
+  const btn = document.getElementById("qr-copy-url-btn");
+  btn.textContent = "✓ コピー完了";
+  setTimeout(() => { btn.textContent = "🔗 URLコピー"; }, 2000);
+}
+
+function downloadQrImage() {
+  const url = getInviteUrl(qrWithRoom);
+  if (typeof qrcode !== "function" || !document.createElement) {
+    window.open?.(`https://api.qrserver.com/v1/create-qr-code/?size=420x420&margin=16&data=${encodeURIComponent(url)}`, "_blank");
+    return;
+  }
+  const card = document.createElement("canvas");
+  card.width = 600;
+  card.height = 720;
+  const ctx = card.getContext("2d");
+  if (!ctx) return;
+
+  ctx.fillStyle = "#ffffff";
+  ctx.fillRect(0, 0, card.width, card.height);
+  ctx.fillStyle = "#4338ca";
+  ctx.fillRect(0, 0, card.width, 108);
+  ctx.fillStyle = "#ffffff";
+  ctx.font = "bold 34px sans-serif";
+  ctx.textAlign = "center";
+  ctx.fillText("どーなっつ チーム分け", card.width / 2, 68);
+
+  const qrCanvas = document.createElement("canvas");
+  drawQrMatrix(qrCanvas, url, 420);
+  const qrX = Math.floor((card.width - qrCanvas.width) / 2);
+  ctx.drawImage(qrCanvas, qrX, 148);
+
+  ctx.fillStyle = "#1f2937";
+  ctx.font = "bold 30px sans-serif";
+  if (qrWithRoom && roomCode) {
+    ctx.fillText(`ルームコード: ${roomCode}`, card.width / 2, 622);
+    ctx.fillStyle = "#6b7280";
+    ctx.font = "20px sans-serif";
+    ctx.fillText("カメラで読み取って参加してください", card.width / 2, 666);
+  } else {
+    ctx.fillText("スマホのカメラで読み取って参加！", card.width / 2, 632);
+    ctx.fillStyle = "#6b7280";
+    ctx.font = "18px sans-serif";
+    ctx.fillText("ひらがなフルネームで入力してね", card.width / 2, 672);
+  }
+
+  const a = document.createElement("a");
+  a.href = card.toDataURL("image/png");
+  a.download = `donuts-qr-${qrWithRoom && roomCode ? roomCode : "app"}.png`;
+  document.body?.appendChild?.(a);
+  a.click?.();
+  a.remove?.();
+}
+
 let confirmCallback = null;
 function showConfirm(msg, fn) {
   confirmCallback = fn;
@@ -1518,7 +1662,9 @@ async function leaveRoom() {
   showConfirm("退出しますか？", async () => {
     stopPoll();
     if (roomCode && myId) await dbSet(`rooms/${roomCode}/participants/${myId}/status`, "kicked");
-    clearLocal(); show("s-home");
+    clearLocal();
+    if (globalThis.location?.pathname) globalThis.history?.replaceState?.(null, "", globalThis.location.pathname);
+    show("s-home");
   });
 }
 
@@ -1526,7 +1672,9 @@ async function exitRoom() {
   showConfirm("ルームを終了しますか？", async () => {
     stopPoll();
     await dbSet(`rooms/${roomCode}`, null);
-    clearLocal(); show("s-home");
+    clearLocal();
+    if (globalThis.location?.pathname) globalThis.history?.replaceState?.(null, "", globalThis.location.pathname);
+    show("s-home");
   });
 }
 
@@ -1564,24 +1712,76 @@ async function addLate(id) {
   alert(`チーム ${tNum(targetKey)} に追加しました`);
 }
 
+function getUrlJoinParams() {
+  const search = globalThis.location?.search;
+  if (!search) return { urlRoom: "", urlMode: "" };
+  const params = new URLSearchParams(search);
+  const rawRoom = (params.get("room") || "").trim().toUpperCase();
+  const urlRoom = rawRoom.length === 4 ? rawRoom : "";
+  const urlMode = (params.get("mode") || "").trim().toLowerCase();
+  return { urlRoom, urlMode };
+}
+
+async function openHomeForUrlParams(urlRoom, urlMode) {
+  show("s-home");
+  if (urlRoom || urlMode === "join") {
+    const joinBtn = document.getElementById("tab-join");
+    if (joinBtn) {
+      if (joinBtn.dataset) joinBtn.dataset.tab = "join";
+      switchTab(joinBtn);
+    }
+    if (urlRoom) {
+      document.getElementById("h-code").value = urlRoom;
+      await onRoomCodeInput();
+    }
+  }
+}
+
 async function init() {
-  if (!roomCode) { show("s-home"); return; }
+  const { urlRoom, urlMode } = getUrlJoinParams();
+  if (urlRoom && roomCode && roomCode !== urlRoom) {
+    clearLocal();
+  }
+  if (!roomCode) { await openHomeForUrlParams(urlRoom, urlMode); return; }
   const room = await dbGet(`rooms/${roomCode}`);
-  if (!room) { clearLocal(); show("s-home"); return; }
+  if (!room) { clearLocal(); await openHomeForUrlParams(urlRoom, urlMode); return; }
   if (isAdminSession) { startAdminPoll(); show("s-admin"); }
   else {
     const me = room.participants?.[myId];
-    if (!me) { clearLocal(); show("s-home"); return; }
+    if (!me) { clearLocal(); await openHomeForUrlParams(urlRoom, urlMode); return; }
     if (me.status === "approved") { renderParticipant(room); show("s-participant"); startParticipantPoll(); }
     else if (me.status === "waiting") {
       document.getElementById("w-code").textContent = roomCode;
       document.getElementById("w-name").textContent = myName;
       show("s-waiting"); startWaitingPoll();
-    } else { clearLocal(); show("s-home"); }
+    } else { clearLocal(); await openHomeForUrlParams(urlRoom, urlMode); }
   }
 }
 init();
 </script>
+
+<!-- QRコード表示モーダル -->
+<div id="qr-dialog" onclick="if(event.target===this)closeQrDialog()" style="display:none;position:fixed;top:0;left:0;width:100%;height:100%;background:rgba(0,0,0,.6);z-index:999;align-items:center;justify-content:center">
+  <div style="background:white;border-radius:1.5rem;padding:1.5rem;margin:1rem;max-width:340px;width:100%;text-align:center;box-shadow:0 20px 40px rgba(0,0,0,.3)">
+    <h3 style="font-size:1.1rem;font-weight:800;color:#1f2937;margin-bottom:.75rem">📱 参加用QRコード</h3>
+    <div id="qr-mode-grp" class="tgl-grp" style="margin-bottom:.9rem">
+      <button class="tgl on" id="qr-mode-room" onclick="setQrMode(true)">🎯 このルーム用</button>
+      <button class="tgl" id="qr-mode-app" onclick="setQrMode(false)">🖨 共通（印刷用）</button>
+    </div>
+    <div style="background:#f9fafb;border:1px solid #e5e7eb;border-radius:1rem;padding:1rem;margin-bottom:.75rem">
+      <canvas id="qr-canvas" width="240" height="240" style="display:block;margin:0 auto;border-radius:.5rem"></canvas>
+      <img id="qr-fallback-img" alt="QRコード" style="display:none;width:240px;height:240px;margin:0 auto;border-radius:.5rem"/>
+      <div id="qr-room-badge" style="display:none;margin-top:.75rem;font-size:.95rem;font-weight:900;color:#4338ca;background:#eef2ff;padding:.35rem .8rem;border-radius:9999px"></div>
+    </div>
+    <p id="qr-desc" style="font-size:.78rem;color:#6b7280;line-height:1.45;margin-bottom:.5rem"></p>
+    <p id="qr-url-text" style="font-size:.68rem;color:#9ca3af;word-break:break-all;margin-bottom:1rem"></p>
+    <div style="display:flex;gap:.5rem;margin-bottom:.6rem">
+      <button id="qr-copy-url-btn" onclick="copyInviteUrl()" style="flex:1;padding:.7rem;border:none;border-radius:.75rem;background:#eef2ff;color:#4338ca;font-size:.82rem;font-weight:700;cursor:pointer">🔗 URLコピー</button>
+      <button id="qr-save-btn" onclick="downloadQrImage()" style="flex:1;padding:.7rem;border:none;border-radius:.75rem;background:#10b981;color:white;font-size:.82rem;font-weight:700;cursor:pointer">💾 画像保存</button>
+    </div>
+    <button onclick="closeQrDialog()" style="width:100%;padding:.7rem;border:2px solid #e5e7eb;border-radius:.75rem;background:white;color:#374151;font-size:.85rem;font-weight:700;cursor:pointer">閉じる</button>
+  </div>
+</div>
 
 <!-- レベル選択ダイアログ -->
 <div id="level-dialog" style="display:none;position:fixed;top:0;left:0;width:100%;height:100%;background:rgba(0,0,0,.55);z-index:998;align-items:center;justify-content:center">
