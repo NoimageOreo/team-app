@@ -56,6 +56,27 @@ input:focus{border-color:#4f46e5}
 </head>
 <body style="display:none">
 
+<!-- アプリ内ブラウザ検知バナー -->
+<div id="inapp-banner" style="display:none;background:#fef3c7;border-bottom:1px solid #fcd34d;padding:.5rem .75rem;align-items:center;justify-content:center;gap:.5rem;font-size:.74rem;color:#92400e;position:sticky;top:0;z-index:950;flex-wrap:wrap">
+  <span id="inapp-banner-text" style="font-weight:700">⚠️ アプリ内ブラウザ表示中（閉じると消える場合があります）</span>
+  <a id="inapp-banner-btn" href="#" onclick="onInAppOpenClick(event)" style="background:#d97706;color:white;padding:.25rem .65rem;border-radius:9999px;font-weight:800;text-decoration:none;font-size:.72rem;white-space:nowrap">🌐 ブラウザで開く</a>
+</div>
+
+<!-- アプリ内ブラウザ → 標準ブラウザ誘導ダイアログ -->
+<div id="inapp-dialog" style="display:none;position:fixed;top:0;left:0;width:100%;height:100%;background:rgba(0,0,0,.62);z-index:1000;align-items:center;justify-content:center">
+  <div style="background:white;border-radius:1.5rem;padding:1.6rem 1.4rem;margin:1rem;max-width:340px;width:100%;text-align:center;box-shadow:0 20px 40px rgba(0,0,0,.3)">
+    <div style="font-size:2.4rem;margin-bottom:.35rem">🌐</div>
+    <h3 id="inapp-title" style="font-size:1.05rem;font-weight:800;color:#1f2937;margin-bottom:.5rem">標準ブラウザで開きますか？</h3>
+    <p id="inapp-desc" style="font-size:.8rem;color:#6b7280;line-height:1.5;margin-bottom:1.1rem">QRアプリ内のブラウザで開いています。画面を閉じると最初からやり直しになることがあるため、標準ブラウザへの切り替えをおすすめします。</p>
+    <a id="inapp-open-btn" href="#" onclick="onInAppOpenClick(event)" style="display:block;width:100%;padding:.85rem;border-radius:.75rem;background:#4f46e5;color:white;font-size:.9rem;font-weight:800;text-decoration:none;text-align:center;margin-bottom:.65rem;box-sizing:border-box">🌐 標準ブラウザで開く</a>
+    <div id="inapp-fallback-box" style="display:none;background:#fffbeb;border:1px solid #fde68a;border-radius:.75rem;padding:.75rem;margin-bottom:.65rem;text-align:left">
+      <p id="inapp-fallback-text" style="font-size:.74rem;color:#92400e;line-height:1.45;margin-bottom:.5rem"></p>
+      <button id="inapp-copy-btn" onclick="copyExternalUrl()" style="width:100%;padding:.5rem;border:none;border-radius:.5rem;background:#fef3c7;color:#b45309;font-size:.76rem;font-weight:800;cursor:pointer">🔗 URLをコピーする</button>
+    </div>
+    <button onclick="dismissInAppDialog()" style="width:100%;padding:.7rem;border:2px solid #e5e7eb;border-radius:.75rem;background:white;color:#6b7280;font-size:.82rem;font-weight:700;cursor:pointer">このままここで使う</button>
+  </div>
+</div>
+
 <!-- HOME -->
 <div id="s-home" style="display:none;min-height:100vh;background:linear-gradient(135deg,#3730a3,#7c3aed);align-items:center;justify-content:center;padding:1rem">
   <div style="background:white;border-radius:1.5rem;padding:2rem;width:100%;max-width:360px;box-shadow:0 20px 40px rgba(0,0,0,.3)">
@@ -378,6 +399,9 @@ let pollTimer = null, activePollFn = null, pollInFlightPromise = null, lastPollS
 let levelDialogOpen = false, levelDialogMode = null, pendingModalLevel = null, pendingJoinContext = null;
 let profileDialogOpen = false, editGender = "male", editGrade = "freshman", editLevel = null;
 let qrWithRoom = true;
+let inAppDialogDismissed = false;
+let inAppFallbackTimer = null;
+try { inAppDialogDismissed = globalThis.sessionStorage?.getItem("inAppDismissed") === "1"; } catch (e) {}
 // ▼ 変更③: gameMode は "mixed"/"separate" のみ、splitLevel を独立変数に
 let adminJoin = true, divMode = "count", gameMode = "mixed", courtNum = 2;
 let splitLevel = false; // ガチ/エンジョイでも分けるか
@@ -415,6 +439,7 @@ function switchTab(btn) {
 }
 
 async function onRoomCodeInput() {
+  refreshInAppLinks();
   const codeEl = document.getElementById("h-code");
   const levelSelEl = document.getElementById("level-select");
   const code = codeEl.value.trim().toUpperCase();
@@ -797,6 +822,7 @@ async function completeJoinRoom(code, name, chosenLevel, room) {
       : { name, gender: myGender, grade: myGrade, left: false };
     await syncMemberInTeams(code, room, targetId, updatedFields);
     roomCode = code;
+    refreshInAppLinks();
     localStorage.setItem("roomCode", code);
     localStorage.setItem("isAdmin", "false");
     isAdminSession = false;
@@ -819,6 +845,7 @@ async function completeJoinRoom(code, name, chosenLevel, room) {
       gender: myGender, grade: myGrade, level: levelToSave, left: false, joinedAt: Date.now()
     });
     roomCode = code;
+    refreshInAppLinks();
     localStorage.setItem("roomCode", code);
     localStorage.setItem("isAdmin", "false");
     isAdminSession = false;
@@ -857,6 +884,7 @@ async function homeAction() {
       timer: { endTime: null, duration: 300000, baseDuration: 300000, isRunning: false }
     });
     roomCode = code;
+    refreshInAppLinks();
     localStorage.setItem("roomCode", code);
     localStorage.setItem("isAdmin", "true");
     isAdminSession = true;
@@ -1900,9 +1928,9 @@ function getInviteUrl(withRoom = true) {
     base = loc.href.split("?")[0].split("#")[0];
   }
   if (withRoom && roomCode) {
-    return `${base}?room=${encodeURIComponent(roomCode)}`;
+    return `${base}?room=${encodeURIComponent(roomCode)}&openExternalBrowser=1`;
   }
-  return `${base}?mode=join`;
+  return `${base}?mode=join&openExternalBrowser=1`;
 }
 
 function drawQrMatrix(canvas, text, size = 240) {
@@ -1954,10 +1982,10 @@ function renderQrDialog() {
   if (qrWithRoom && roomCode) {
     badge.textContent = `ルームコード: ${roomCode}`;
     badge.style.display = "inline-block";
-    document.getElementById("qr-desc").textContent = "スマホのカメラで読み取ると、ルームコード入力済みの参加画面が開きます";
+    document.getElementById("qr-desc").textContent = "標準カメラ（またはLINE）で読み取ると、ルームコード入力済みの参加画面が開きます";
   } else {
     badge.style.display = "none";
-    document.getElementById("qr-desc").textContent = "スマホのカメラで読み取ると、参加者タブが直接開きます（ビラ・掲示用）";
+    document.getElementById("qr-desc").textContent = "標準カメラ（またはLINE）で読み取ると、参加者タブが直接開きます（ビラ・掲示用）";
   }
   const canvas = document.getElementById("qr-canvas");
   const fallbackImg = document.getElementById("qr-fallback-img");
@@ -2015,7 +2043,7 @@ function downloadQrImage() {
     ctx.fillText(`ルームコード: ${roomCode}`, card.width / 2, 622);
     ctx.fillStyle = "#6b7280";
     ctx.font = "20px sans-serif";
-    ctx.fillText("カメラで読み取って参加してください", card.width / 2, 666);
+    ctx.fillText("標準カメラで読み取って参加してください", card.width / 2, 666);
   } else {
     ctx.fillText("スマホのカメラで読み取って参加！", card.width / 2, 632);
     ctx.fillStyle = "#6b7280";
@@ -2150,6 +2178,186 @@ async function addLate(id) {
   alert(`チーム ${tNum(targetKey)} に追加しました`);
 }
 
+// ===== QRアプリ / アプリ内ブラウザ検知＆標準ブラウザ誘導 =====
+function detectBrowserEnv(uaStr, isStandalone) {
+  const ua = String(uaStr ?? globalThis.navigator?.userAgent ?? "");
+  const standalone = isStandalone ?? (globalThis.navigator?.standalone === true);
+  if (!ua) return { isInApp: false, isLine: false, isIos: false, isAndroid: false, appName: "" };
+  const isIos = /iPhone|iPad|iPod/i.test(ua);
+  const isAndroid = /Android/i.test(ua);
+  const isLine = /\bLine\//i.test(ua);
+  let appName = "";
+  if (isLine) appName = "LINE";
+  else if (/Instagram/i.test(ua)) appName = "Instagram";
+  else if (/FBAN|FBAV|FB_IAB/i.test(ua)) appName = "Facebook";
+  else if (/Twitter/i.test(ua)) appName = "X";
+  else if (/YJApp-IOS|YJApp-ANDROID/i.test(ua)) appName = "Yahoo!アプリ";
+  else if (/MicroMessenger/i.test(ua)) appName = "WeChat";
+  else if (/BytedanceWebview|TikTok|musical_ly/i.test(ua)) appName = "TikTok";
+  else if (/\bGSA\//i.test(ua) && isIos) appName = "Googleアプリ";
+  else if (/QRCode|QRReader|QRScanner|Kurukuru/i.test(ua)) appName = "QRアプリ";
+
+  const isAndroidWv = isAndroid && (
+    /;\s*wv\)/i.test(ua) ||
+    (/\bVersion\/\d+\.\d+\b/i.test(ua) && /\bChrome\//i.test(ua) && !/SamsungBrowser|OPR|EdgA|Vivaldi|DuckDuckGo/i.test(ua))
+  );
+  const isIosKnownBrowser = /CriOS|FxiOS|EdgiOS|OPiOS|DuckDuckGo|AlohaBrowser|Vivaldi/i.test(ua);
+  const isIosWv = isIos && !standalone && !isIosKnownBrowser && /AppleWebKit/i.test(ua) && !/\bSafari\//i.test(ua);
+
+  const isInApp = !!(isLine || appName || isAndroidWv || isIosWv);
+  return {
+    isInApp,
+    isLine,
+    isIos,
+    isAndroid,
+    appName: appName || (isInApp ? "QRアプリ" : "")
+  };
+}
+
+function getExternalTargetUrl(forLine = false) {
+  const loc = globalThis.location;
+  let base = PUBLIC_APP_URL;
+  let search = "";
+  if (loc && (loc.protocol === "http:" || loc.protocol === "https:") &&
+      loc.hostname !== "localhost" && loc.hostname !== "127.0.0.1") {
+    base = loc.href.split("?")[0].split("#")[0];
+    search = loc.search || "";
+  } else if (loc?.search) {
+    search = loc.search;
+  }
+  const params = new URLSearchParams(search);
+  const inputCode = (document.getElementById("h-code")?.value || "").trim().toUpperCase();
+  const urlRoom = (params.get("room") || "").trim().toUpperCase();
+  const activeCode = (roomCode && roomCode.length === 4)
+    ? roomCode
+    : (inputCode.length === 4 ? inputCode : (urlRoom.length === 4 ? urlRoom : ""));
+  if (activeCode) {
+    params.set("room", activeCode);
+    params.delete("mode");
+  } else if (!params.get("room") && (currentTab === "join" || params.get("mode") === "join")) {
+    params.set("mode", "join");
+  }
+  if (forLine) {
+    params.set("openExternalBrowser", "1");
+  } else {
+    params.delete("openExternalBrowser");
+  }
+  const qs = params.toString();
+  return qs ? `${base}?${qs}` : base;
+}
+
+function buildExternalLaunchSpec(targetUrl, env) {
+  if (env.isLine) {
+    return {
+      href: getExternalTargetUrl(true),
+      btnLabel: env.isIos ? "🧭 Safariで開く" : "🌐 標準ブラウザで開く",
+      bannerLabel: env.isIos ? "🧭 Safariで開く" : "🌐 ブラウザで開く",
+      fallbackGuide: "自動で切り替わらない場合は、右下/右上のメニューから「デフォルトのブラウザで開く」を選択してください。"
+    };
+  }
+  if (env.isAndroid) {
+    const scheme = targetUrl.startsWith("http://") ? "http" : "https";
+    const noScheme = targetUrl.replace(/^https?:\/\//i, "");
+    const intentHref = `intent://${noScheme}#Intent;scheme=${scheme};action=android.intent.action.VIEW;category=android.intent.category.BROWSABLE;S.browser_fallback_url=${encodeURIComponent(targetUrl)};end`;
+    return {
+      href: intentHref,
+      btnLabel: "🌐 標準ブラウザ（Chrome等）で開く",
+      bannerLabel: "🌐 Chrome等で開く",
+      fallbackGuide: "自動で切り替わらないアプリの場合は、右上メニューの「ブラウザで開く」を選ぶか、コピーしたURLをChrome等に貼り付けてください。"
+    };
+  }
+  if (env.isIos) {
+    const noScheme = targetUrl.replace(/^https?:\/\//i, "");
+    const safariHref = targetUrl.startsWith("http://") ? `x-safari-http://${noScheme}` : `x-safari-https://${noScheme}`;
+    return {
+      href: safariHref,
+      btnLabel: "🧭 Safariで開く",
+      bannerLabel: "🧭 Safariで開く",
+      fallbackGuide: "自動で切り替わらないアプリの場合は、画面端のブラウザアイコン（🧭 / 共有マーク）から「Safariで開く」を選ぶか、コピーしたURLをSafariに貼り付けてください。"
+    };
+  }
+  return {
+    href: targetUrl,
+    btnLabel: "🌐 標準ブラウザで開く",
+    bannerLabel: "🌐 ブラウザで開く",
+    fallbackGuide: "URLをコピーして標準ブラウザ（Safari / Chrome）に貼り付けて開いてください。"
+  };
+}
+
+function refreshInAppLinks(envOverride) {
+  const env = envOverride || detectBrowserEnv();
+  if (!env.isInApp) return;
+  const cleanUrl = getExternalTargetUrl(false);
+  const spec = buildExternalLaunchSpec(cleanUrl, env);
+  const openBtn = document.getElementById("inapp-open-btn");
+  const bannerBtn = document.getElementById("inapp-banner-btn");
+  const fbText = document.getElementById("inapp-fallback-text");
+  if (openBtn) {
+    openBtn.href = spec.href;
+    openBtn.textContent = spec.btnLabel;
+  }
+  if (bannerBtn) {
+    bannerBtn.href = spec.href;
+    bannerBtn.textContent = spec.bannerLabel;
+  }
+  if (fbText) {
+    fbText.textContent = spec.fallbackGuide;
+  }
+}
+
+function handleInAppBrowser() {
+  const env = detectBrowserEnv();
+  const banner = document.getElementById("inapp-banner");
+  const dialog = document.getElementById("inapp-dialog");
+  if (!env.isInApp) {
+    if (banner) banner.style.display = "none";
+    if (dialog) dialog.style.display = "none";
+    return false;
+  }
+  if (env.isLine) {
+    const params = new URLSearchParams(globalThis.location?.search || "");
+    if (params.get("openExternalBrowser") !== "1" && typeof globalThis.location?.replace === "function") {
+      globalThis.location.replace(getExternalTargetUrl(true));
+      return true;
+    }
+  }
+  const browserName = env.isIos ? "Safari" : (env.isAndroid ? "標準ブラウザ（Chrome等）" : "標準ブラウザ");
+  document.getElementById("inapp-title").textContent = `${browserName}で開きますか？`;
+  document.getElementById("inapp-desc").textContent = `${env.appName}内のブラウザで開いています。画面を閉じると最初からやり直しになることがあるため、${browserName}への切り替えをおすすめします。`;
+  document.getElementById("inapp-fallback-box").style.display = "none";
+  refreshInAppLinks(env);
+  if (banner) banner.style.display = "flex";
+  if (dialog && !inAppDialogDismissed) dialog.style.display = "flex";
+  return false;
+}
+
+function onInAppOpenClick() {
+  refreshInAppLinks();
+  const cleanUrl = getExternalTargetUrl(false);
+  globalThis.navigator?.clipboard?.writeText(cleanUrl).catch(() => {});
+  if (inAppFallbackTimer && typeof clearTimeout === "function") clearTimeout(inAppFallbackTimer);
+  inAppFallbackTimer = setTimeout(() => {
+    if (document.hidden === true) return;
+    document.getElementById("inapp-fallback-box").style.display = "block";
+    document.getElementById("inapp-dialog").style.display = "flex";
+  }, 1200);
+}
+
+function copyExternalUrl() {
+  const cleanUrl = getExternalTargetUrl(false);
+  globalThis.navigator?.clipboard?.writeText(cleanUrl).catch(() => {});
+  const btn = document.getElementById("inapp-copy-btn");
+  btn.textContent = "✓ URLをコピーしました";
+  setTimeout(() => { btn.textContent = "🔗 URLをコピーする"; }, 2000);
+}
+
+function dismissInAppDialog() {
+  inAppDialogDismissed = true;
+  try { globalThis.sessionStorage?.setItem("inAppDismissed", "1"); } catch (e) {}
+  if (inAppFallbackTimer && typeof clearTimeout === "function") { clearTimeout(inAppFallbackTimer); inAppFallbackTimer = null; }
+  document.getElementById("inapp-dialog").style.display = "none";
+}
+
 function getUrlJoinParams() {
   const search = globalThis.location?.search;
   if (!search) return { urlRoom: "", urlMode: "" };
@@ -2173,6 +2381,7 @@ async function openHomeForUrlParams(urlRoom, urlMode) {
       await onRoomCodeInput();
     }
   }
+  refreshInAppLinks();
 }
 
 async function init() {
@@ -2180,6 +2389,7 @@ async function init() {
   if (urlRoom && roomCode && roomCode !== urlRoom) {
     clearLocal();
   }
+  if (handleInAppBrowser()) return;
   if (!roomCode) { await openHomeForUrlParams(urlRoom, urlMode); return; }
   const room = await dbGet(`rooms/${roomCode}`);
   if (!room) { clearLocal(); await openHomeForUrlParams(urlRoom, urlMode); return; }
